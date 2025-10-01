@@ -1,0 +1,47 @@
+PYTHON ?= venv/bin/python3
+PIP ?= venv/bin/pip3
+PYTHONPATH ?= src
+
+FROM ?=
+TO ?=
+SPEED ?=
+
+.PHONY: install dev test lint fmt run backfill ingest replay paper strategy autocal live
+
+install:
+	$(PIP) install -e .
+
+dev:
+	$(PIP) install -e .[dev]
+
+fmt:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m black src scripts
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m isort src scripts
+
+lint:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m ruff check src scripts
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m mypy src
+
+test:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m pytest src/tests -vv
+
+backfill:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.backfill_binance --symbol $(symbol) --venue $(venue)
+
+ingest:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_ingest_binance_ws
+
+replay:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as --no-stream $(if $(FROM),--from-ts $(FROM),) $(if $(TO),--to-ts $(TO),) $(if $(SPEED),--replay-speed $(SPEED),)
+
+paper:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_paper_engine
+
+strategy:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
+
+autocal:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_autocal
+
+live:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as

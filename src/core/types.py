@@ -1,0 +1,147 @@
+"""Typed domain primitives shared across packages."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Literal, Optional
+
+
+class EventType(str, Enum):
+    TRADE = "trade"
+    BOOK_TICKER = "book_ticker"
+    DEPTH_SNAPSHOT = "depth_snapshot"
+    DEPTH_UPDATE = "depth_update"
+
+
+@dataclass(slots=True)
+class MarketDataEvent:
+    """Unified view of inbound market data."""
+
+    type: EventType
+    symbol: str
+    venue: str
+    ts_event: datetime
+    ts_ingest: datetime
+    payload: dict[str, object] = field(default_factory=dict)
+
+
+class OrderSide(str, Enum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class OrderType(str, Enum):
+    LIMIT = "limit"
+    MARKET = "market"
+    POST_ONLY = "post_only"
+
+
+class OrderStatus(str, Enum):
+    NEW = "new"
+    WORKING = "working"
+    PARTIAL = "partial"
+    FILLED = "filled"
+    CANCELLED = "cancelled"
+    REJECTED = "rejected"
+
+
+@dataclass(slots=True)
+class Order:
+    """Lifecycle state for a venue order."""
+
+    order_id: str
+    client_id: str
+    symbol: str
+    venue: str
+    side: OrderSide
+    type: OrderType
+    price: float
+    quantity: float
+    ts_created: datetime
+    status: OrderStatus = OrderStatus.NEW
+    quantity_filled: float = 0.0
+    tif: Literal["DAY", "IOC", "FOK"] = "DAY"
+    stop_price: float | None = None
+    trigger_side: Literal["bid", "ask"] | None = None
+    ts_triggered: datetime | None = None
+    ttl_ms: float | None = None
+    ts_ack: datetime | None = None
+    ts_done: datetime | None = None
+
+    @property
+    def remaining(self) -> float:
+        return max(self.quantity - self.quantity_filled, 0.0)
+
+    @property
+    def is_stop(self) -> bool:
+        return self.stop_price is not None and self.ts_triggered is None
+
+    def mark_working(self) -> None:
+        if self.status is OrderStatus.NEW:
+            if self.ts_ack is None:
+                self.ts_ack = datetime.now(tz=timezone.utc)
+            self.status = OrderStatus.WORKING
+
+    def mark_triggered(self, ts: datetime) -> None:
+        self.ts_triggered = ts
+        self.status = OrderStatus.WORKING
+        if self.ts_ack is None:
+            self.ts_ack = ts
+
+    def mark_filled(self, quantity: float) -> None:
+        self.quantity_filled += quantity
+        if self.remaining <= 1e-12:
+            self.status = OrderStatus.FILLED
+            if self.ts_done is None:
+                self.ts_done = datetime.now(tz=timezone.utc)
+        else:
+            self.status = OrderStatus.PARTIAL
+
+    def mark_cancelled(self) -> None:
+        self.status = OrderStatus.CANCELLED
+        if self.ts_done is None:
+            self.ts_done = datetime.now(tz=timezone.utc)
+
+    def mark_rejected(self) -> None:
+        self.status = OrderStatus.REJECTED
+        if self.ts_done is None:
+            self.ts_done = datetime.now(tz=timezone.utc)
+
+
+@dataclass(slots=True)
+class Fill:
+    """Represents executed quantity against an order."""
+
+    order_id: str
+    symbol: str
+    venue: str
+    side: OrderSide
+    price: float
+    quantity: float
+    fee: float
+    liquidity: Literal["maker", "taker"]
+    ts_event: datetime
+    ts_ingest: datetime
+    source: Optional[str] = None
+
+
+@dataclass(slots=True)
+class CancelRequest:
+    """Request to cancel an existing order."""
+
+    order_id: str
+    reason: str | None = None
+    ts: datetime | None = None
+
+
+__all__ = [
+    "EventType",
+    "MarketDataEvent",
+    "OrderSide",
+    "OrderType",
+    "OrderStatus",
+    "Order",
+    "Fill",
+    "CancelRequest",
+]

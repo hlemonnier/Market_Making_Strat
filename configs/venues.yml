@@ -1,0 +1,19 @@
+venues:
+  binance_spot:
+    name: Binance Spot
+    ws:
+      base_url: wss://stream.binance.com:9443/stream
+      streams:
+        - "{symbol}@depth@100ms"
+        - "{symbol}@bookTicker"
+        - "{symbol}@aggTrade"
+      multiplex: true
+      ping_interval_sec: 15
+    rest:
+      enabled: true
+      base_url: https://api.binance.com
+      depth_snapshot:
+        enabled: true
+        limit: 5000
+    symbol_map:
+      BTCUSDT: btcusdt

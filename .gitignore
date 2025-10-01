@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+
+# Virtual envs
+.env
+.venv
+venv/
+
+# Tooling
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editors
+.idea/
+.vscode/
+
+# Data
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.parquet
+
+# Environment files
+.env.local
+.env.*.local
+
