@@ -72,6 +72,7 @@ class InventoryManager:
         if self._killswitched:
             return True
         if sigma > self.kill_switch_cfg.max_sigma_p99:
+            self._killswitched = True
             return True
         if abs(self.inventory) >= self.qmax:
             return False  # gating handled separately but not kill switch

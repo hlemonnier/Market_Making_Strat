@@ -1,33 +1,71 @@
-"""Entrypoint for the auto-calibration loop."""
+"""Entrypoint for Avellaneda–Stoikov auto-calibration."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC_PATH = ROOT / "src"
+if str(SRC_PATH) not in sys.path:
+    sys.path.insert(0, str(SRC_PATH))
 
 import typer
 
-from calibration.gamma_auto import GammaAutoCalibrator
-from calibration.glm_poisson import PoissonIntensityCalibrator
-from calibration.spread_pi import SpreadPIController
-from core.config import Settings
+from calibration.as_autocal import ASAutoCalibrator
+from core.config import Settings, get_app_config
+from data.storage.repo import MarketDataRepository
+from strategy.as_v1.controller import load_strategy_config
 
-app = typer.Typer(help="Tune strategy parameters using recorded fills and exposures.")
+app = typer.Typer(help="Auto-calibrate Avellaneda–Stoikov parameters from recorded exposures.")
 
 
 @app.command()
 def main(
-    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDT"),
+    symbol: str | None = typer.Option(
+        None,
+        "--symbol",
+        help="Trading symbol (defaults to primary symbol from configuration)",
+    ),
     venue: str = typer.Option("binance_spot", help="Venue key from configs"),
+    window_seconds: int = typer.Option(3600, help="Sliding window (seconds) for statistics."),
+    fill_target: float = typer.Option(0.3, help="Target fill ratio at best quote."),
+    ticks_target: float = typer.Option(3.0, help="Target mid shift (in ticks) at Qmax."),
 ) -> None:
-    """Run calibration routines sequentially."""
+    """Run the calibration loop once."""
 
     async def _run() -> None:
-        settings = Settings.load(venue, symbol=symbol)
-        gamma = GammaAutoCalibrator(settings=settings, symbol=symbol)
-        poisson = PoissonIntensityCalibrator(settings=settings, symbol=symbol)
-        spread_pi = SpreadPIController(settings=settings, symbol=symbol)
-        await gamma.run()
-        await poisson.run()
-        await spread_pi.run()
+        app_cfg = get_app_config()
+        effective_symbol = symbol or app_cfg.primary_symbol
+        settings = Settings.load(venue, symbol=effective_symbol)
+        repo = MarketDataRepository(settings=settings)
+        try:
+            strat_cfg_path = Path(__file__).resolve().parents[1] / "configs" / "strategy" / "as.yml"
+            strat_cfg = load_strategy_config(strat_cfg_path)
+            strat_cfg.setdefault("quote", {})["symbol_meta"] = settings.symbol_meta
+
+            calibrator = ASAutoCalibrator(
+                repo=repo,
+                symbol=effective_symbol,
+                strategy_config=strat_cfg,
+                window_seconds=window_seconds,
+                fill_ratio_target=fill_target,
+                ticks_target=ticks_target,
+            )
+            result = await calibrator.run()
+            if result is None:
+                typer.echo("No exposures available in the requested window; nothing to calibrate.")
+            else:
+                typer.echo(
+                    "Calibrated parameters -> gamma={:.6f}, tau={:.2f}s, spread_scale={:.3f}, sigma={:.5f}".format(
+                        result.gamma,
+                        result.tau,
+                        result.spread_scale,
+                        result.sigma,
+                    )
+                )
+        finally:
+            await repo.close()
 
     asyncio.run(_run())
 

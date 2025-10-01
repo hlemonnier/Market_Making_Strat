@@ -26,7 +26,7 @@ from replay.replayer import MarketDataReplayer
 from simulator.l1_engine import L1Engine
 from simulator.l2_engine import L2Engine
 from simulator.rules import PaperRules
-from strategy.as.controller import AvellanedaStoikovV1, load_strategy_config
+from strategy.as_v1.controller import AvellanedaStoikovV1, load_strategy_config
 
 app = typer.Typer(help="Run the AS strategy loop with the paper engine.")
 

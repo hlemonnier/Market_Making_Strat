@@ -52,7 +52,10 @@ class QuoteRouter:
         if state and state.order.order_id == order.order_id:
             state.order = order
             if order.status in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
-                await self._exposures.stop(order_id=order.order_id, ts_end=datetime.now(timezone.utc))
+                ts = datetime.now(timezone.utc)
+                await self._exposures.stop(order_id=order.order_id, ts_end=ts)
+                if order.status is OrderStatus.CANCELLED:
+                    self._inventory.record_cancel(ts)
                 self._active.pop(order.side, None)
 
     async def on_cancel(self, order_id: str) -> None:
@@ -113,6 +116,7 @@ class QuoteRouter:
         await self.bus.publish("order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts))
         await self._exposures.stop(order_id=state.order.order_id, ts_end=ts)
         self._inventory.record_cancel(ts)
+        self._active.pop(state.order.side, None)
 
     def active_quote(self, side: OrderSide) -> Optional[ActiveQuote]:
         return self._active.get(side)

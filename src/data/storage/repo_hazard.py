@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.exc import ProgrammingError
 
 from calibration.hazard_eval import HazardEvalReport
 from calibration.hazard_fit import HazardFitResult
@@ -76,9 +77,14 @@ class HazardPersistence:
             .order_by(m.hazard_fit.c.created_at.desc())
             .limit(1)
         )
-        async with self.engine.connect() as conn:
-            result = await conn.execute(stmt)
-            row = result.first()
+        try:
+            async with self.engine.connect() as conn:
+                result = await conn.execute(stmt)
+                row = result.first()
+        except ProgrammingError as exc:  # table missing or not migrated
+            if "hazard_fit" in str(exc.orig):  # type: ignore[attr-defined]
+                return None
+            raise
         if row:
             return HazardFitResult.from_dict(row._mapping["coeffs"])
         return None

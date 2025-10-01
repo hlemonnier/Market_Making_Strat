@@ -11,7 +11,7 @@ import yaml
 
 from core.config import Settings
 from core.eventbus import EventBus
-from core.types import CancelRequest, Fill, MarketDataEvent, Order, OrderSide
+from core.types import Fill, MarketDataEvent, OrderSide
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 from simulator.rules import PaperRules
@@ -144,8 +144,8 @@ class AvellanedaStoikovV1:
             metadata = fit.metadata or {}
             k = float(metadata.get("k", self.hazard_fallback.k))
             A = float(metadata.get("A", self.hazard_fallback.A))
-            rho_min = float(metadata.get("rho_min", self.hazard_fallback.rho_min))
-            rho_max = float(metadata.get("rho_max", self.hazard_fallback.rho_max))
+            rho_min = float(getattr(fit, "rho_min", self.hazard_fallback.rho_min))
+            rho_max = float(getattr(fit, "rho_max", self.hazard_fallback.rho_max))
             self.hazard_params = HazardParams(A=A, k=k, rho_min=rho_min, rho_max=rho_max)
         else:
             self.hazard_params = self.hazard_fallback

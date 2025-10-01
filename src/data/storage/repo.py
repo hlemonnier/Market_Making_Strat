@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, AsyncIterator, Iterable, Mapping, Sequence
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Result
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -289,6 +289,68 @@ class MarketDataRepository:
         }
         stmt = insert(m.mm_params).values(record)
         await self._execute(stmt)
+
+    async def latest_mm_params(self, symbol: str) -> Mapping[str, Any] | None:
+        stmt = (
+            select(m.mm_params)
+            .where(m.mm_params.c.symbol == _symbol_upper(symbol))
+            .order_by(m.mm_params.c.ts.desc())
+            .limit(1)
+        )
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            row = result.first()
+        return dict(row._mapping) if row else None
+
+    async def aggregate_exposures(
+        self,
+        symbol: str,
+        *,
+        start_ts: datetime | None,
+        end_ts: datetime | None,
+    ) -> list[Mapping[str, Any]]:
+        stmt = select(
+            m.mm_exposures.c.delta_ticks,
+            func.sum(m.mm_exposures.c.time_exposed).label("time_exposed"),
+            func.sum(m.mm_exposures.c.fills_qty).label("fills_qty"),
+            func.sum(m.mm_exposures.c.fills_cnt).label("fills_cnt"),
+            func.avg(m.mm_exposures.c.spread_avg).label("spread_avg"),
+        ).where(m.mm_exposures.c.symbol == _symbol_upper(symbol))
+        if start_ts is not None:
+            stmt = stmt.where(m.mm_exposures.c.ts_end >= start_ts)
+        if end_ts is not None:
+            stmt = stmt.where(m.mm_exposures.c.ts_start <= end_ts)
+        stmt = stmt.group_by(m.mm_exposures.c.delta_ticks)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+    async def fetch_fills(
+        self,
+        symbol: str,
+        *,
+        start_ts: datetime | None,
+        end_ts: datetime | None,
+    ) -> list[Mapping[str, Any]]:
+        stmt = (
+            select(
+                m.fills.c.ts,
+                m.fills.c.qty,
+                m.orders.c.side,
+            )
+            .select_from(m.fills.join(m.orders, m.fills.c.order_id == m.orders.c.id))
+            .where(m.fills.c.symbol == _symbol_upper(symbol))
+        )
+        if start_ts is not None:
+            stmt = stmt.where(m.fills.c.ts >= start_ts)
+        if end_ts is not None:
+            stmt = stmt.where(m.fills.c.ts <= end_ts)
+        stmt = stmt.order_by(m.fills.c.ts)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
 
     async def register_run(
         self,
