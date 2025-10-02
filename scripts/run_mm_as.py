@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
+from collections import deque
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 import signal
@@ -21,7 +24,7 @@ from analytics import KPIAggregator
 from core.config import AppConfig, Settings, get_app_config
 from core.run import RunManager
 from core.eventbus import EventBus
-from core.types import MarketDataEvent
+from core.types import MarketDataEvent, OrderSide
 from data.binance.ws_stream import BinanceWebSocketStream
 from data.storage.repo import MarketDataRepository
 from data.storage.sinks import TradingSink
@@ -163,6 +166,43 @@ def main(
             config=strat_cfg,
             run_id=run_manager.run_id,
         )
+
+        loop = asyncio.get_running_loop()
+        log_buffer: deque[str] = deque(maxlen=50)
+        update_event = asyncio.Event()
+
+        def _append_log(message: str) -> None:
+            if loop.is_closed():
+                return
+
+            timestamp = datetime.now().strftime("%H:%M:%S")
+            entry = f"[{timestamp}] {message}"
+
+            def _do_append() -> None:
+                log_buffer.append(entry)
+                update_event.set()
+
+            loop.call_soon_threadsafe(_do_append)
+
+        class _BufferLogHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                msg = self.format(record)
+                _append_log(msg)
+
+        log_handler = _BufferLogHandler()
+        log_handler.setLevel(logging.INFO)
+        log_handler.setFormatter(logging.Formatter("%(message)s"))
+        session_logger = logging.getLogger("mm_session")
+        session_logger.handlers.clear()
+        session_logger.addHandler(log_handler)
+        session_logger.setLevel(logging.INFO)
+        session_logger.propagate = False
+
+        GREEN_DOT = "\033[32m●\033[0m"
+        RED_DOT = "\033[31m●\033[0m"
+
+        session_logger.info(f"Session started for {effective_symbol}")
+
         autocal_task: asyncio.Task[None] | None = None
         if effective_autocal_interval > 0:
             calibrator = ASAutoCalibrator(
@@ -178,7 +218,7 @@ def main(
                 while True:
                     result = await calibrator.run()
                     if result is not None:
-                        typer.echo(
+                        session_logger.info(
                             "[autocal] gamma={:.6f}, tau={:.2f}s, spread_scale={:.3f}, sigma={:.5f}".format(
                                 result.gamma,
                                 result.tau,
@@ -190,9 +230,20 @@ def main(
 
             autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
 
-        accounting = MultiSessionAccounting(mark_mode=rules.mark_mode, seed_symbols=(effective_symbol,))
+        accounting = MultiSessionAccounting(
+            mark_mode=rules.mark_mode, seed_symbols=(effective_symbol,)
+        )
         bus.subscribe("market_data", accounting.on_market_data)
         bus.subscribe("fills", accounting.on_fill)
+
+        async def _log_fill(fill):
+            dot = GREEN_DOT if fill.side is OrderSide.BUY else RED_DOT
+            liquidity = (fill.liquidity or "").upper()
+            session_logger.info(
+                f"{dot} Fill {fill.quantity:.4f} {fill.symbol} @ {fill.price:.2f} ({liquidity})"
+            )
+
+        bus.subscribe("fills", _log_fill)
 
         async def _pnl_printer() -> None:
             def render() -> list[str]:
@@ -205,65 +256,88 @@ def main(
                     )
                 ]
                 if snapshot.per_symbol:
-                    header = (
-                        f"{'Symbol':<12}"
-                        f"{'Pos':>12}"
-                        f"{'Mid':>12}"
-                        f"{'Cash':>14}"
-                        f"{'Fees':>10}"
-                        f"{'Unrl':>12}"
-                        f"{'Total':>12}"
-                        f"{'Fills':>8}"
-                    )
-                    separator = "-" * len(header)
-                    rows.extend([header, separator])
+                    headers = [
+                        "Symbol",
+                        "Pos",
+                        "Mid",
+                        "Cash",
+                        "Fees",
+                        "Unrl",
+                        "Total",
+                        "Fills",
+                    ]
+                    widths = [12, 12, 12, 14, 10, 12, 12, 8]
+                    top_border = "┌" + "┬".join("─" * w for w in widths) + "┐"
+                    header_line = "│" + "│".join(
+                        f"{headers[i]:^{widths[i]}}" for i in range(len(headers))
+                    ) + "│"
+                    mid_border = "├" + "┼".join("─" * w for w in widths) + "┤"
+                    bottom_border = "└" + "┴".join("─" * w for w in widths) + "┘"
+                    rows.append(top_border)
+                    rows.append(header_line)
+                    rows.append(mid_border)
                     for row in snapshot.per_symbol:
                         mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
-                        rows.append(
-                            f"{row.symbol:<12}"
-                            f"{row.position:>12.4f}"
-                            f"{mid_str:>12}"
-                            f"{row.cash:>14.2f}"
-                            f"{row.fees_paid:>10.2f}"
-                            f"{row.unrealised_pnl:>12.2f}"
-                            f"{row.total_pnl:>12.2f}"
-                            f"{row.fills:>8}"
-                        )
+                        cols = [
+                            f"{row.symbol:<{widths[0]}}",
+                            f"{row.position:+{widths[1]}.4f}",
+                            f"{mid_str:>{widths[2]}}",
+                            f"{row.cash:+{widths[3]}.2f}",
+                            f"{row.fees_paid:>{widths[4]}.2f}",
+                            f"{row.unrealised_pnl:+{widths[5]}.2f}",
+                            f"{row.total_pnl:+{widths[6]}.2f}",
+                            f"{row.fills:>{widths[7]}}",
+                        ]
+                        rows.append("│" + "│".join(cols) + "│")
+                    rows.append(bottom_border)
+                rows.extend(["", "", "Logs:"])
+                rows.extend(list(log_buffer))
                 return rows
 
-            printed_once = False
             prev_lines = 0
             prev_width = 0
+            SAVE_POS = "\033[s"
+            RESTORE_POS = "\033[u"
 
             def emit(lines: list[str], *, first: bool) -> tuple[int, int]:
+                nonlocal prev_lines, prev_width
                 if not lines:
                     return prev_lines, prev_width
                 width = max((len(line) for line in lines), default=0)
                 width = max(width, prev_width)
                 if first:
-                    for line in lines:
-                        sys.stdout.write(line.ljust(width) + "\n")
-                    sys.stdout.flush()
+                    sys.stdout.write(SAVE_POS)
                 else:
-                    move_up = "\033[F" * prev_lines
-                    sys.stdout.write(move_up)
-                    for line in lines:
-                        sys.stdout.write(line.ljust(width) + "\n")
-                    extra_lines = prev_lines - len(lines)
-                    if extra_lines > 0:
-                        blank = " " * width + "\n"
-                        for _ in range(extra_lines):
-                            sys.stdout.write(blank)
-                        sys.stdout.write("\033[F" * extra_lines)
-                    sys.stdout.flush()
-                return max(len(lines), prev_lines), width
+                    sys.stdout.write(RESTORE_POS)
+                    sys.stdout.write(SAVE_POS)
+
+                for line in lines:
+                    sys.stdout.write(line.ljust(width) + "\n")
+
+                extra_lines = prev_lines - len(lines)
+                if extra_lines > 0:
+                    blank = " " * width + "\n"
+                    for _ in range(extra_lines):
+                        sys.stdout.write(blank)
+
+                sys.stdout.flush()
+                return len(lines), width
 
             initial_lines = render()
             prev_lines, prev_width = emit(initial_lines, first=True)
-            printed_once = True
 
             while True:
-                await asyncio.sleep(pnl_interval)
+                sleep_task = asyncio.create_task(asyncio.sleep(pnl_interval))
+                event_task = asyncio.create_task(update_event.wait())
+                done, pending = await asyncio.wait(
+                    {sleep_task, event_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in pending:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                if event_task in done:
+                    update_event.clear()
                 new_lines = render()
                 prev_lines, prev_width = emit(new_lines, first=False)
 
