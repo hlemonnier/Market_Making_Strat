@@ -17,9 +17,15 @@ class EventBus(Generic[T]):
         self._subscribers: DefaultDict[str, list[Handler[T]]] = defaultdict(list)
 
     async def publish(self, topic: str, message: T) -> None:
-        await self._queues[topic].put(message)
+        errors: list[Exception] = []
         for handler in self._subscribers[topic]:
-            await handler(message)
+            try:
+                await handler(message)
+            except Exception as exc:
+                errors.append(exc)
+        await self._queues[topic].put(message)
+        if errors:
+            raise errors[0]
 
     def subscribe(self, topic: str, handler: Handler[T]) -> None:
         self._subscribers[topic].append(handler)
