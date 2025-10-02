@@ -7,7 +7,7 @@ TO ?=
 SPEED ?=
 AUTOCAL_INTERVAL ?= 600
 
-.PHONY: install dev test lint fmt run backfill ingest replay paper strategy autocal live live-cal
+.PHONY: install dev test test-ci lint fmt run backfill ingest replay paper strategy autocal live live-cal
 
 install:
 	$(PIP) install -e .
@@ -25,6 +25,9 @@ lint:
 
 test:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m pytest src/tests -vv
+
+test-ci:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m pytest src/tests -m 'not slow' --cov=src/simulator --cov=src/strategy --cov-report=term-missing --cov-fail-under=80
 
 backfill:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.backfill_binance --symbol $(symbol) --venue $(venue)

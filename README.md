@@ -26,5 +26,6 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 - Format: `make fmt`
 - Static checks: `make lint`
 - Tests: `make test`
+- CI smoke: `make test-ci` (marks out `slow` suites and enforces 80% cov on `strategy/`, `simulator/`)
 
 Feel free to iterate over the scaffolding; most modules expose TODO markers highlighting natural next enhancements (replay, persistence, deeper fill models).

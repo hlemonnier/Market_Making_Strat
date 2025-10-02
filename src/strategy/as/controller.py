@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ import yaml
 
 from core.config import Settings
 from core.eventbus import EventBus
+from core.gamma import solve_gamma_for_target
 from core.types import Fill, MarketDataEvent, OrderSide
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
@@ -23,6 +25,9 @@ from .features import FeatureExtractor, FeatureSnapshot
 from .inventory import InventoryManager, KillSwitchConfig
 from .quoting import QuoteCandidate, QuoteConfig, make_quote_candidates, optimal_half_spread, reservation_price
 from .router import QuoteRouter
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def load_strategy_config(path: Path) -> dict[str, Any]:
@@ -87,13 +92,15 @@ class AvellanedaStoikovV1:
             max_shift_ticks=int(quote_cfg.get("max_shift_ticks", 50)),
         )
         self.ttl_ms = float(quote_cfg.get("ttl_ms", 2000))
-        self.maker_tif = quote_cfg.get("maker_tif", "DAY")
+        configured_tif = str(quote_cfg.get("maker_tif", "DAY")).upper()
+        if configured_tif != "DAY":
+            LOGGER.warning("Overriding maker TIF %s -> DAY for passive quoting.", configured_tif)
+        self.maker_tif = "DAY"
         self.size_base = float(quote_cfg.get("size_base", 0.01))
         self.size_floor = float(quote_cfg.get("size_floor", 0.002))
         self.size_decay = str(quote_cfg.get("size_decay", "linear")).lower()
         self.spread_scale = float(quote_cfg.get("spread_scale", 1.0))
         self.quote_config.spread_scale = self.spread_scale
-        self._replace_threshold_ticks = int(quote_cfg.get("replace_threshold_ticks", 1))
 
         kill_cfg = risk_cfg.get("kill_switch", {})
         kill_switch = KillSwitchConfig(
@@ -134,7 +141,6 @@ class AvellanedaStoikovV1:
             tick_size=self.tick_size,
             exposures=self.exposures,
             inventory_manager=self.inventory_mgr,
-            replace_threshold_ticks=self._replace_threshold_ticks,
             run_id=self.run_id,
             replace_config=self.v15_config.replace,
         )
@@ -144,6 +150,7 @@ class AvellanedaStoikovV1:
         self.kappa = float(params_cfg.get("kappa", 1.5))
         # tau is the risk horizon; reuse window_seconds if available
         self.tau = float(params_cfg.get("window_seconds", 120))
+        self._ticks_target = float(params_cfg.get("ticks_target", 3.0))
         self.config.setdefault("params", {})
 
         self._tau_effective = self.tau
@@ -394,6 +401,20 @@ class AvellanedaStoikovV1:
                 else:
                     base_price = max(base_price, best)
 
+            opp_best = snapshot.ask if side is OrderSide.BUY else snapshot.bid
+            if opp_best is not None and self.tick_size > 0:
+                if side is OrderSide.BUY:
+                    guard_price = opp_best - self.tick_size
+                    if guard_price < 0.0:
+                        guard_price = 0.0
+                    base_price = min(base_price, guard_price)
+                else:
+                    guard_price = opp_best + self.tick_size
+                    base_price = max(base_price, guard_price)
+
+            if base_price < 0.0:
+                base_price = 0.0
+
             custom[side] = base_price
             metadata[side] = side_meta
 
@@ -461,6 +482,12 @@ class AvellanedaStoikovV1:
             "volatility": {"sigma_last": self.features.sigma_last},
             "ttf_ms_by_delta": self.exposures.metrics_snapshot(),
         }
+        inventory_metrics = self.inventory_mgr.metrics_snapshot()
+        metrics["inventory"] = inventory_metrics
+        metrics["maker_share_pct_5m"] = inventory_metrics.get("maker_share_pct_5m")
+        metrics["toxic_bps_500ms_mean"] = inventory_metrics.get("toxic_bps_500ms_mean")
+        if inventory_metrics.get("killswitch_reason"):
+            metrics["kill_switch_reason"] = inventory_metrics.get("killswitch_reason")
         metrics.update(self.router.metrics_snapshot())
         return metrics
 
@@ -490,8 +517,50 @@ class AvellanedaStoikovV1:
             return
         if ts is not None:
             self._last_params_ts = ts
-        self.gamma = float(row.get("gamma", self.gamma))
-        self.tau = float(row.get("tau", self.tau))
+        ttl_seconds = max(self.ttl_ms / 1000.0, 1e-3)
+        tau_from_row = row.get("tau")
+        if tau_from_row is not None:
+            try:
+                tau_candidate = float(tau_from_row)
+            except (TypeError, ValueError):
+                tau_candidate = ttl_seconds
+        else:
+            tau_candidate = ttl_seconds
+        if tau_candidate > ttl_seconds:
+            LOGGER.warning("Tau %s exceeds TTL %.3f; clamping to TTL.", tau_candidate, ttl_seconds)
+        self.tau = min(max(self.v15_config.tau.min_s, tau_candidate), ttl_seconds)
+
+        sigma_row = row.get("sigma")
+        try:
+            sigma_effective = float(sigma_row) if sigma_row is not None else None
+        except (TypeError, ValueError):
+            sigma_effective = None
+        if sigma_effective is None or sigma_effective <= 0.0:
+            sigma_effective = max(self.features.sigma_last, 1e-6)
+
+        mid = self.features.mid
+        if mid is None or mid <= 0:
+            mid = float(self.settings.symbol_meta.get("mid_hint", 1.0))
+            if mid <= 0:
+                mid = 1.0
+        sigma_abs = max(sigma_effective * mid, 1e-8)
+        delta_target = max(self._ticks_target * self.tick_size, 1e-9)
+        hazard = self.hazard_params or self.hazard_fallback
+        gamma_calc = solve_gamma_for_target(
+            delta_target=delta_target,
+            sigma_abs=sigma_abs,
+            tau=self.tau,
+            k=hazard.k,
+            initial=self.gamma,
+            min_gamma=1e-7,
+            max_gamma=1e-3,
+            iterations=1,
+        )
+        self.gamma = gamma_calc
+        if abs(self.gamma - 1e-7) <= 1e-12:
+            LOGGER.warning("Gamma clamped to lower bound 1e-7")
+        elif abs(self.gamma - 1e-3) <= 1e-12:
+            LOGGER.warning("Gamma clamped to upper bound 1e-3")
         new_scale = float(row.get("spread_scale", self.spread_scale))
         self.spread_scale = new_scale
         self.quote_config.spread_scale = new_scale
@@ -502,7 +571,15 @@ class AvellanedaStoikovV1:
                 "tau": self.tau,
                 "spread_scale": self.spread_scale,
                 "sigma": row.get("sigma"),
+                "ticks_target": self._ticks_target,
             }
+        )
+        LOGGER.info(
+            "AS hot-reload: gamma=%.6f tau=%.3f sigma=%.6f scale=%.3f",
+            self.gamma,
+            self.tau,
+            sigma_effective,
+            self.spread_scale,
         )
         a_value = row.get("a")
         k_value = row.get("k")

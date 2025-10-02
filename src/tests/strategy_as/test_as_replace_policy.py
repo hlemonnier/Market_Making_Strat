@@ -70,7 +70,6 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
         tick_size=0.01,
         exposures=exposures,
         inventory_manager=inventory,
-        replace_threshold_ticks=1,
         replace_config=replace_cfg,
     )
 
@@ -99,6 +98,7 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
 
     # Move price by more than one tick -> trigger cancel & new order
     updated = QuoteCandidate(side=OrderSide.BUY, price=100.03, quantity=0.01, delta_ticks=1)
+    replace_now = now + timedelta(milliseconds=600)
     reactive_snapshot = FeatureSnapshot(
         mid=100.05,
         prev_mid=99.90,
@@ -114,9 +114,9 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
         depth_median_bid=1.0,
         depth_median_ask=1.0,
         mid_velocity=0.0,
-        ts=now + timedelta(milliseconds=200),
+        ts=replace_now,
     )
-    await router.process(quotes=[updated], now=now + timedelta(milliseconds=200), mid=100.05, snapshot=reactive_snapshot)
+    await router.process(quotes=[updated], now=replace_now, mid=100.05, snapshot=reactive_snapshot)
     assert [topic for topic, _ in bus.messages] == ["order_cancel", "orders_in"]
     assert exposures.stopped  # cancel triggered stop logging
     bus.messages.clear()

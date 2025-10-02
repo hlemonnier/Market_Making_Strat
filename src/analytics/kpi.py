@@ -366,6 +366,9 @@ class KPIAggregator:
         orders_replaced = int(self.runtime_stats.get("orders_replaced", 0))
         replace_filled = int(self.runtime_stats.get("orders_replaced_filled", 0))
         replace_efficiency_pct = _ratio_pct(replace_filled, orders_replaced) if orders_replaced else None
+        replaces_saved = self.runtime_stats.get("replaces_saved")
+        maker_share_window = self.runtime_stats.get("maker_share_pct_5m")
+        toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_mean")
 
         strategy = {
             "exposures_count": len(exposures),
@@ -376,12 +379,15 @@ class KPIAggregator:
             "orders_submitted": orders_submitted,
             "orders_canceled": canceled,
             "orders_replaced": orders_replaced or None,
+            "replaces_saved": replaces_saved if replaces_saved is not None else None,
             "cancels_per_min": cancels_per_min,
             "replace_efficiency_pct": replace_efficiency_pct,
             "fills_count": len(fills),
             "maker_qty": maker_qty,
             "taker_qty": taker_qty,
             "maker_share_pct": maker_share_pct,
+            "maker_share_pct_5m": maker_share_window,
+            "toxicity_bps_500ms_mean": toxicity_mean,
             "maker_vwap": _vwap(maker_fills),
             "taker_vwap": _vwap(taker_fills),
             "avg_partial_fill_size": _safe_mean(avg_fill_sizes),

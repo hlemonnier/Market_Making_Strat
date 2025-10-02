@@ -1,12 +1,14 @@
 """Auto-calibration routines for Avellaneda–Stoikov parameters (V1)."""
 from __future__ import annotations
 
+import logging
+import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from math import exp, log
 from statistics import pstdev
 from typing import Any
 
+from core.gamma import solve_gamma_for_target
 from core.types import OrderSide
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
@@ -14,10 +16,13 @@ from data.storage.repo_hazard import HazardPersistence
 EPS = 1e-12
 
 
+LOGGER = logging.getLogger(__name__)
+
+
 def _alpha_from_half_life(half_life: float, dt: float) -> float:
     if half_life <= 0 or dt <= 0:
         return 1.0
-    return 1.0 - exp(-log(2.0) * dt / half_life)
+    return 1.0 - math.exp(-math.log(2.0) * dt / half_life)
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -78,12 +83,18 @@ class ASAutoCalibrator:
         symbol_meta = quote_cfg.get("symbol_meta")
         # Tick/lot size come from settings meta, inject via controller; fallback to typical defaults
         self.tick_size = float(symbol_meta.get("tick_size", 0.01)) if symbol_meta else 0.01
+        ttl_ms = float(quote_cfg.get("ttl_ms", 2000)) if quote_cfg else 2000.0
+        self.ttl_seconds = max(ttl_ms / 1000.0, 1e-3)
         self.qmax = float(risk_cfg.get("qmax", 0.1))
         self.half_life_s = float(vol_cfg.get("ewma_half_life_s", 60.0))
-        self.sigma_floor = float(vol_cfg.get("floor", 1e-4))
-        self.sigma_ceil = float(vol_cfg.get("ceil", 5e-2))
+        self.sigma_floor = max(float(vol_cfg.get("floor", 1e-4)), 5e-5)
+        self.sigma_ceil = min(float(vol_cfg.get("ceil", 5e-2)), 5e-2)
         self.hazard_fallback_A = float(hazard_cfg.get("A", 5.0))
         self.hazard_fallback_k = float(hazard_cfg.get("k", 0.7))
+
+        self.gamma_min = 1e-7
+        self.gamma_max = 1e-3
+        self._last_mid_estimate: float | None = None
 
         self.prev_params: dict[str, float] | None = None
 
@@ -96,12 +107,17 @@ class ASAutoCalibrator:
         if not exposures:
             return None
 
-        sigma = await self._estimate_sigma(start_ts, now)
+        sigma, mid_ref = await self._estimate_sigma(start_ts, now)
         inventory_std = await self._estimate_inventory_std(start_ts, now)
         hazard_params = await self._load_hazard_params()
 
         tau = self._calibrate_tau(inventory_std)
-        gamma = self._calibrate_gamma(sigma, tau)
+        gamma = self._calibrate_gamma(
+            sigma_rel=sigma,
+            tau=tau,
+            hazard_k=hazard_params.k,
+            mid_reference=mid_ref,
+        )
         spread_scale = self._calibrate_spread_scale(exposures)
 
         payload = {
@@ -138,10 +154,11 @@ class ASAutoCalibrator:
             k=float(metadata.get("k", self.hazard_fallback_k)),
         )
 
-    async def _estimate_sigma(self, start_ts: datetime, end_ts: datetime) -> float:
+    async def _estimate_sigma(self, start_ts: datetime, end_ts: datetime) -> tuple[float, float | None]:
         prev_mid = None
         prev_ts = None
         ewma_var = 0.0
+        last_mid = self._last_mid_estimate
         async for row in self.repo.iter_bbo(self.symbol, start_ts=start_ts, end_ts=end_ts):
             ts: datetime = row["ts"]
             bid = float(row["bid"])
@@ -149,6 +166,7 @@ class ASAutoCalibrator:
             if bid <= 0 or ask <= 0:
                 continue
             mid = (bid + ask) / 2.0
+            last_mid = mid
             if prev_mid is None or prev_ts is None:
                 prev_mid = mid
                 prev_ts = ts
@@ -157,8 +175,16 @@ class ASAutoCalibrator:
             if dt <= 0:
                 continue
             alpha = _alpha_from_half_life(self.half_life_s, dt)
-            change = (mid - prev_mid) / max(prev_mid, 1e-12)
-            ewma_var = (1 - alpha) * ewma_var + alpha * change * change
+            prev_mid = max(prev_mid, 1e-12)
+            try:
+                log_ret = math.log(mid / prev_mid)
+            except (ValueError, ZeroDivisionError):
+                prev_mid = mid
+                prev_ts = ts
+                continue
+            sqrt_dt = math.sqrt(max(dt, 1e-6))
+            scaled = log_ret / sqrt_dt
+            ewma_var = (1 - alpha) * ewma_var + alpha * scaled * scaled
             prev_mid = mid
             prev_ts = ts
 
@@ -166,7 +192,9 @@ class ASAutoCalibrator:
         sigma = _clamp(sigma, self.sigma_floor, self.sigma_ceil)
         if self.prev_params is not None and "sigma" in self.prev_params:
             sigma = _ema(sigma, float(self.prev_params["sigma"]), self.smoothing_alpha)
-        return sigma
+        if last_mid is not None:
+            self._last_mid_estimate = last_mid
+        return sigma, self._last_mid_estimate
 
     async def _estimate_inventory_std(self, start_ts: datetime, end_ts: datetime) -> float:
         fills = await self.repo.fetch_fills(self.symbol, start_ts=start_ts, end_ts=end_ts)
@@ -187,22 +215,53 @@ class ASAutoCalibrator:
     def _calibrate_tau(self, inventory_std: float) -> float:
         prev_tau = float(self.prev_params["tau"]) if self.prev_params and "tau" in self.prev_params else None
         target_std = 0.5 * self.qmax
-        base_tau = prev_tau if prev_tau is not None else 60.0
+        base_tau = prev_tau if prev_tau is not None else min(self.ttl_seconds, 60.0)
         if inventory_std <= EPS:
             tau_candidate = base_tau
         else:
             tau_candidate = base_tau * (target_std / inventory_std)
-        tau_candidate = _clamp(tau_candidate, 10.0, 600.0)
+        tau_candidate = max(tau_candidate, 0.1)
+        tau_candidate = min(tau_candidate, self.ttl_seconds)
         tau_smoothed = _ema(tau_candidate, prev_tau, self.smoothing_alpha)
-        return _clamp_change(tau_smoothed, prev_tau, 0.1)
+        tau_clamped = min(max(tau_smoothed, 0.1), self.ttl_seconds)
+        tau_final = _clamp_change(tau_clamped, prev_tau, 0.1)
+        return min(tau_final, self.ttl_seconds)
 
-    def _calibrate_gamma(self, sigma: float, tau: float) -> float:
+    def _calibrate_gamma(
+        self,
+        *,
+        sigma_rel: float,
+        tau: float,
+        hazard_k: float,
+        mid_reference: float | None,
+    ) -> float:
         prev_gamma = float(self.prev_params["gamma"]) if self.prev_params and "gamma" in self.prev_params else None
-        sigma_sq = max(sigma * sigma, 1e-12)
-        gamma_candidate = (self.ticks_target * self.tick_size) / max(self.qmax * sigma_sq * tau, 1e-12)
-        gamma_candidate = _clamp(gamma_candidate, 1e-4, 10.0)
+        mid = mid_reference if mid_reference and mid_reference > 0 else self._last_mid_estimate
+        if mid is None or mid <= 0:
+            mid = 1.0
+        sigma_abs = max(sigma_rel * mid, 1e-8)
+        delta_target = max(self.ticks_target * self.tick_size, EPS)
+        initial = None
+        if prev_gamma is not None:
+            initial = prev_gamma
+        gamma_candidate = solve_gamma_for_target(
+            delta_target=delta_target,
+            sigma_abs=sigma_abs,
+            tau=max(tau, 1e-3),
+            k=hazard_k,
+            initial=initial,
+            min_gamma=self.gamma_min,
+            max_gamma=self.gamma_max,
+            iterations=1,
+        )
         gamma_smoothed = _ema(gamma_candidate, prev_gamma, self.smoothing_alpha)
-        return _clamp_change(gamma_smoothed, prev_gamma, 0.1)
+        gamma_limited = _clamp_change(gamma_smoothed, prev_gamma, 0.1)
+        gamma_final = _clamp(gamma_limited, self.gamma_min, self.gamma_max)
+        if math.isclose(gamma_final, self.gamma_min, rel_tol=0.0, abs_tol=1e-12):
+            LOGGER.warning("Gamma hit lower clamp %.2e", self.gamma_min)
+        elif math.isclose(gamma_final, self.gamma_max, rel_tol=0.0, abs_tol=1e-12):
+            LOGGER.warning("Gamma hit upper clamp %.2e", self.gamma_max)
+        return gamma_final
 
     def _calibrate_spread_scale(self, exposures: list[dict[str, Any]]) -> float:
         prev_scale = float(self.prev_params["spread_scale"]) if self.prev_params and "spread_scale" in self.prev_params else None
@@ -210,9 +269,11 @@ class ASAutoCalibrator:
         for row in exposures:
             if row.get("delta_ticks") == 0:
                 time_exposed = float(row.get("time_exposed", 0.0))
-                fills_qty = float(row.get("fills_qty", 0.0))
-                if time_exposed > EPS:
-                    observed_ratio = fills_qty / time_exposed
+                fills_cnt = float(row.get("fills_cnt", 0.0))
+                if time_exposed > EPS and self.ttl_seconds > EPS:
+                    exposures_est = time_exposed / self.ttl_seconds
+                    if exposures_est > EPS:
+                        observed_ratio = min(fills_cnt / exposures_est, 1.0)
                 break
         if prev_scale is None:
             prev_scale = 1.0

@@ -5,7 +5,6 @@ quote:
   min_spread_ticks: 1
   max_spread_ticks: 16
   max_shift_ticks: 25
-  replace_threshold_ticks: 2
   size_base: 0.01
   size_floor: 0.002
   size_decay: linear
@@ -74,5 +73,5 @@ v15:
     max_shift_ticks: 1
     place_latency_ms: 120
   pegging:
-    mode: best
+    mode: none
     min_spread_ticks: 1

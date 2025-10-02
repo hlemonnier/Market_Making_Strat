@@ -251,9 +251,10 @@ class L2Engine:
             else:
                 crossed = opp_price >= limit_price - tol
             if crossed:
-                fills = self.book.consume(order.side, order.remaining, limit_price=limit_price)
-                if fills:
-                    await self._register_fills(order, fills, liquidity="taker")
+                qty = min(order.remaining, opp_qty)
+                if qty > 0:
+                    price = limit_price if limit_price is not None else opp_price
+                    await self._register_fills(order, [(price, qty)], liquidity="maker")
         if self._queue_model is None:
             return
         actions = self._queue_model.advance(ts=event_ts, book=self.book)

@@ -55,6 +55,7 @@ addopts = "-ra --strict-markers"
 pythonpath = ["src"]
 markers = [
   "asyncio: mark asyncio-based tests",
+  "slow: mark slow end-to-end suites excluded from default CI",
 ]
 
 [tool.coverage.run]

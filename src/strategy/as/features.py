@@ -101,8 +101,13 @@ class FeatureExtractor:
             return
         alpha = _decay_constant(self._half_life, dt)
         prev_mid = max(self._last_mid_for_vol, 1e-12)
-        change = (mid - self._last_mid_for_vol) / prev_mid
-        self._ewma_var = (1 - alpha) * self._ewma_var + alpha * change * change
+        try:
+            log_ret = log(mid / prev_mid)
+        except (ValueError, ZeroDivisionError):
+            log_ret = 0.0
+        sqrt_dt = (dt if dt > 0 else 1e-6) ** 0.5
+        scaled = log_ret / sqrt_dt
+        self._ewma_var = (1 - alpha) * self._ewma_var + alpha * scaled * scaled
 
         self._prev_mid_snapshot = self._last_mid_for_vol
         self._last_mid_for_vol = mid

@@ -47,6 +47,12 @@ class ExposureLogger:
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=datetime.now().astimezone().tzinfo)
         state = ExposureState(order=order, side=order.side, ts_start=ts, delta_ticks=delta_ticks)
+        if mid is not None and self.tick_size > 0:
+            if order.side is OrderSide.BUY:
+                delta = max((mid - order.price) / self.tick_size, 0.0)
+            else:
+                delta = max((order.price - mid) / self.tick_size, 0.0)
+            state.delta_ticks = max(int(delta), 0)
         if mid is not None:
             spread = abs(order.price - mid) * 2.0
             state.spread_accum = spread

@@ -471,9 +471,14 @@ class HazardQueueModel:
             self._last_ts = ts
             return
         decay = math.exp(-dt / self.ema_half_life)
-        ret = mid - self._last_mid
         self._ewma_mid = decay * self._ewma_mid + (1 - decay) * mid
-        self._ewma_var = decay * self._ewma_var + (1 - decay) * (ret ** 2)
+        try:
+            log_ret = math.log(mid / max(self._last_mid, _EPS))
+        except (ValueError, ZeroDivisionError):
+            log_ret = 0.0
+        sqrt_dt = math.sqrt(max(dt, 1e-6))
+        scaled = log_ret / sqrt_dt
+        self._ewma_var = decay * self._ewma_var + (1 - decay) * (scaled ** 2)
         self._last_mid = mid
         self._last_ts = ts
 

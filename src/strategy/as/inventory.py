@@ -155,6 +155,27 @@ class InventoryManager:
             return False
         return True
 
+    def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]:
+        ts = self._ensure_ts(now)
+        maker_share = self._maker_share_pct(ts)
+        tox_mean = self._toxicity_mean(ts)
+        cancels = self._cancels_per_min(ts)
+        kill_until = self._killswitched_until
+        killswitch_active = 1 if kill_until is not None and ts < kill_until else 0
+        kill_cooldown_s = None
+        if kill_until is not None:
+            kill_cooldown_s = max((kill_until - ts).total_seconds(), 0.0)
+        return {
+            "inventory": self.inventory,
+            "cash": self.cash,
+            "maker_share_pct_5m": maker_share,
+            "toxic_bps_500ms_mean": tox_mean,
+            "cancels_per_min": float(cancels),
+            "killswitch_active": killswitch_active,
+            "killswitch_reason": self._kill_reason,
+            "killswitch_cooldown_s": kill_cooldown_s,
+        }
+
     # ------------------------------------------------------------------
     # Internal utilities
     # ------------------------------------------------------------------

@@ -109,7 +109,11 @@ def make_quote_candidates(
         else:
             raw_price = reservation + half_spread
         price_q = quantize(raw_price, tick)
-        delta_ticks = int(round((reservation - price_q) / tick)) if side is OrderSide.BUY else int(round((price_q - reservation) / tick))
+        if side is OrderSide.BUY:
+            delta_raw = (reservation - price_q) / tick
+        else:
+            delta_raw = (price_q - reservation) / tick
+        delta_ticks = max(int(round(delta_raw)), 0)
         meta = metadata.get(side) if metadata else None
         yield QuoteCandidate(
             side=side,
