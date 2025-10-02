@@ -90,7 +90,13 @@ class MultiSessionAccounting:
     """Aggregate SessionAccounting across multiple symbols."""
 
     mark_mode: str = "bid_ask"
+    seed_symbols: tuple[str, ...] = ()
     _symbols: Dict[str, _SymbolAccounting] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for symbol in self.seed_symbols:
+            if symbol not in self._symbols:
+                self._symbols[symbol] = _SymbolAccounting()
 
     def _ensure(self, symbol: str) -> _SymbolAccounting:
         store = self._symbols.get(symbol)

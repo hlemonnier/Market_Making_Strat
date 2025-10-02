@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 import signal
-import sys
 from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,40 +190,36 @@ def main(
 
             autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
 
-        accounting = MultiSessionAccounting(mark_mode=rules.mark_mode)
+        accounting = MultiSessionAccounting(mark_mode=rules.mark_mode, seed_symbols=(effective_symbol,))
         bus.subscribe("market_data", accounting.on_market_data)
         bus.subscribe("fills", accounting.on_fill)
 
         async def _pnl_printer() -> None:
-            printed_once = False
-            while True:
-                await asyncio.sleep(pnl_interval)
-                report = accounting.snapshot()
-                total = report.total
-                summary = (
-                    f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
-                    f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   Fills:{report.fills_total}"
-                )
-                typer.echo(summary)
-                if report.per_symbol:
-                    if not printed_once:
-                        header = (
-                            f"{'Symbol':<12}"
-                            f"{'Pos':>12}"
-                            f"{'Mid':>12}"
-                            f"{'Cash':>14}"
-                            f"{'Fees':>10}"
-                            f"{'Unrl':>12}"
-                            f"{'Total':>12}"
-                            f"{'Fills':>8}"
-                        )
-                        typer.echo(header)
-                        typer.echo("-" * len(header))
-                        printed_once = True
-                    lines = []
-                    for row in report.per_symbol:
+            def render() -> list[str]:
+                snapshot = accounting.snapshot()
+                total = snapshot.total
+                rows: list[str] = [
+                    (
+                        f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
+                        f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   Fills:{snapshot.fills_total}"
+                    )
+                ]
+                if snapshot.per_symbol:
+                    header = (
+                        f"{'Symbol':<12}"
+                        f"{'Pos':>12}"
+                        f"{'Mid':>12}"
+                        f"{'Cash':>14}"
+                        f"{'Fees':>10}"
+                        f"{'Unrl':>12}"
+                        f"{'Total':>12}"
+                        f"{'Fills':>8}"
+                    )
+                    separator = "-" * len(header)
+                    rows.extend([header, separator])
+                    for row in snapshot.per_symbol:
                         mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
-                        lines.append(
+                        rows.append(
                             f"{row.symbol:<12}"
                             f"{row.position:>12.4f}"
                             f"{mid_str:>12}"
@@ -233,8 +229,45 @@ def main(
                             f"{row.total_pnl:>12.2f}"
                             f"{row.fills:>8}"
                         )
+                return rows
+
+            printed_once = False
+            prev_lines = 0
+            prev_width = 0
+
+            def emit(lines: list[str], *, first: bool) -> tuple[int, int]:
+                if not lines:
+                    return prev_lines, prev_width
+                width = max((len(line) for line in lines), default=0)
+                width = max(width, prev_width)
+                if first:
                     for line in lines:
-                        typer.echo(line)
+                        sys.stdout.write(line.ljust(width) + "\n")
+                    sys.stdout.flush()
+                else:
+                    move_up = "\033[F" * prev_lines
+                    sys.stdout.write(move_up)
+                    for line in lines:
+                        sys.stdout.write(line.ljust(width) + "\n")
+                    extra_lines = prev_lines - len(lines)
+                    if extra_lines > 0:
+                        blank = " " * width + "\n"
+                        for _ in range(extra_lines):
+                            sys.stdout.write(blank)
+                        sys.stdout.write("\033[F" * extra_lines)
+                    sys.stdout.flush()
+                return max(len(lines), prev_lines), width
+
+            initial_lines = render()
+            prev_lines, prev_width = emit(initial_lines, first=True)
+            printed_once = True
+
+            while True:
+                await asyncio.sleep(pnl_interval)
+                new_lines = render()
+                prev_lines, prev_width = emit(new_lines, first=False)
+
+        typer.echo()
 
         tasks: list[asyncio.Task[None]] = [
             asyncio.create_task(engine.run(), name="paper_engine"),
