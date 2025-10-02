@@ -340,7 +340,23 @@ class MarketDataRepository:
         return [dict(row._mapping) for row in rows]
 
     async def fetch_fills_by_run(self, run_id: str) -> list[Mapping[str, Any]]:
-        stmt = select(m.fills).where(m.fills.c.run_id == run_id).order_by(m.fills.c.ts)
+        stmt = (
+            select(
+                m.fills.c.id,
+                m.fills.c.order_id,
+                m.fills.c.ts,
+                m.fills.c.symbol,
+                m.fills.c.px,
+                m.fills.c.qty,
+                m.fills.c.liquidity,
+                m.fills.c.fee,
+                m.fills.c.run_id,
+                m.orders.c.side,
+            )
+            .select_from(m.fills.join(m.orders, m.fills.c.order_id == m.orders.c.id))
+            .where(m.fills.c.run_id == run_id)
+            .order_by(m.fills.c.ts)
+        )
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
             rows = result.fetchall()
@@ -371,6 +387,25 @@ class MarketDataRepository:
             result = await conn.execute(stmt)
             rows = result.fetchall()
         return [dict(row._mapping) for row in rows]
+
+    async def count_l2_diff_events(
+        self,
+        symbol: str,
+        *,
+        start_ts: datetime,
+        end_ts: datetime,
+    ) -> Mapping[str, Any]:
+        stmt = (
+            select(func.count().label("diffs"))
+            .select_from(m.md_l2_diff)
+            .where(m.md_l2_diff.c.symbol == _symbol_upper(symbol))
+            .where(m.md_l2_diff.c.ts >= start_ts)
+            .where(m.md_l2_diff.c.ts <= end_ts)
+        )
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            row = result.first()
+        return dict(row._mapping) if row else {"diffs": 0}
 
     async def fetch_fills(
         self,

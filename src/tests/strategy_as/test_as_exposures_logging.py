@@ -6,7 +6,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core.types import Order, OrderSide, OrderStatus, OrderType
-from strategy.as_v1.exposures import ExposureLogger
+import importlib
+
+ExposureLogger = importlib.import_module("strategy.as.exposures").ExposureLogger
 
 
 class DummyRepo:

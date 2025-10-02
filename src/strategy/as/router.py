@@ -1,0 +1,235 @@
+"""Order routing helpers: place/cancel with TTL, dedupe, anti-flap."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Dict, Iterable, Optional
+
+from core.eventbus import EventBus
+from core.types import CancelRequest, Order, OrderSide, OrderStatus, OrderType
+from oms.orders import OrderManager
+
+from .config_v15 import ReplaceConfig
+from .features import FeatureSnapshot
+from .quoting import QuoteCandidate
+
+
+@dataclass
+class ActiveQuote:
+    order: Order
+    price: float
+    quantity: float
+    ts_created: datetime
+    delta_ticks: int
+    score: float = 0.0
+    score_breakdown: dict[str, float] | None = None
+
+
+class QuoteRouter:
+    """Maintain a pair of quotes, handle replacements and TTL/cancels."""
+
+    def __init__(
+        self,
+        *,
+        bus: EventBus,
+        order_manager: OrderManager,
+        ttl_ms: float,
+        maker_tif: str,
+        tick_size: float,
+        exposures,
+        inventory_manager,
+        replace_threshold_ticks: int = 1,
+        run_id: str | None = None,
+        replace_config: ReplaceConfig | None = None,
+    ) -> None:
+        self.bus = bus
+        self.order_manager = order_manager
+        self.ttl_ms = ttl_ms
+        self.maker_tif = maker_tif
+        self.tick_size = tick_size
+        self.replace_threshold_ticks = max(replace_threshold_ticks, 1)
+        self._active: Dict[OrderSide, ActiveQuote] = {}
+        self._exposures = exposures
+        self._inventory = inventory_manager
+        self._run_id = run_id
+        self._replacement_ids: set[str] = set()
+        self._replace_attempts = 0
+        self._replace_filled = 0
+        self._replace_config = replace_config
+
+    async def on_order_update(self, order: Order) -> None:
+        state = self._active.get(order.side)
+        if state and state.order.order_id == order.order_id:
+            state.order = order
+            if order.status in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
+                ts = datetime.now(timezone.utc)
+                await self._exposures.stop(order_id=order.order_id, ts_end=ts)
+                if order.order_id in self._replacement_ids:
+                    if order.status is OrderStatus.FILLED:
+                        self._replace_filled += 1
+                    self._replacement_ids.discard(order.order_id)
+                if order.status is OrderStatus.CANCELLED:
+                    self._inventory.record_cancel(ts)
+                self._active.pop(order.side, None)
+
+    async def on_cancel(self, order_id: str) -> None:
+        for side, state in list(self._active.items()):
+            if state.order.order_id == order_id:
+                self._active.pop(side, None)
+
+    async def process(
+        self,
+        *,
+        quotes: Iterable[QuoteCandidate],
+        now: datetime,
+        mid: float | None,
+        snapshot: FeatureSnapshot,
+    ) -> None:
+        desired: Dict[OrderSide, QuoteCandidate] = {q.side: q for q in quotes}
+        if mid is not None:
+            for state in list(self._active.values()):
+                self._exposures.observe(order_id=state.order.order_id, mid=mid)
+        for side in (OrderSide.BUY, OrderSide.SELL):
+            candidate = desired.get(side)
+            state = self._active.get(side)
+            if candidate is None:
+                if state is not None:
+                    await self._cancel(state, reason="inventory_gate")
+                continue
+            if state is None:
+                await self._submit(candidate, now, mid, is_replacement=False)
+                continue
+            score, breakdown = self._compute_score(state=state, candidate=candidate, snapshot=snapshot, now=now)
+            state.score = score
+            state.score_breakdown = breakdown
+            if self._should_replace(score=score, state=state, now=now):
+                await self._cancel(state, reason="score_replace")
+                await self._submit(candidate, now, mid, is_replacement=True, score=score, breakdown=breakdown)
+
+    async def _submit(
+        self,
+        candidate: QuoteCandidate,
+        now: datetime,
+        mid: float | None,
+        *,
+        is_replacement: bool,
+        score: float = 0.0,
+        breakdown: dict[str, float] | None = None,
+    ) -> None:
+        client_id = f"AS-{candidate.side.name}-{int(now.timestamp() * 1000)}"
+        order = self.order_manager.create(
+            side=candidate.side,
+            quantity=candidate.quantity,
+            price=candidate.price,
+            order_type=OrderType.LIMIT,
+            tif=self.maker_tif,
+            client_id=client_id,
+            run_id=self._run_id,
+        )
+        order.ttl_ms = self.ttl_ms
+        state = ActiveQuote(
+            order=order,
+            price=candidate.price,
+            quantity=candidate.quantity,
+            ts_created=now,
+            delta_ticks=candidate.delta_ticks,
+            score=score,
+            score_breakdown=breakdown,
+        )
+        self._active[candidate.side] = state
+        self._exposures.start(order=order, delta_ticks=candidate.delta_ticks, mid=mid)
+        if is_replacement:
+            self._replace_attempts += 1
+            self._replacement_ids.add(order.order_id)
+        await self.bus.publish("orders_in", order)
+
+    async def _cancel(self, state: ActiveQuote, *, reason: str) -> None:
+        ts = datetime.now(timezone.utc)
+        await self.bus.publish("order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts))
+        await self._exposures.stop(order_id=state.order.order_id, ts_end=ts)
+        self._inventory.record_cancel(ts)
+        self._active.pop(state.order.side, None)
+        self._replacement_ids.discard(state.order.order_id)
+
+    def active_quote(self, side: OrderSide) -> Optional[ActiveQuote]:
+        return self._active.get(side)
+
+    def metrics_snapshot(self) -> dict[str, int]:
+        return {
+            "orders_replaced": self._replace_attempts,
+            "orders_replaced_filled": self._replace_filled,
+        }
+
+    # ------------------------------------------------------------------
+    # Obsolescence scoring
+    # ------------------------------------------------------------------
+    def _compute_score(
+        self,
+        *,
+        state: ActiveQuote,
+        candidate: QuoteCandidate,
+        snapshot: FeatureSnapshot,
+        now: datetime,
+    ) -> tuple[float, dict[str, float]]:
+        cfg = self._replace_config
+        if cfg is None:
+            return 1.0, {}
+
+        drift = 0.0
+        if snapshot.mid is not None and snapshot.prev_mid is not None and self.tick_size > 0:
+            drift = min(abs(snapshot.mid - snapshot.prev_mid) / self.tick_size, 1.0)
+
+        side_sign = 1.0 if state.order.side is OrderSide.BUY else -1.0
+        ofi_raw = snapshot.ofi_0p5 * side_sign
+        ofi = max(0.0, min(ofi_raw, 1.0))
+
+        vol = 0.0
+        if snapshot.sigma_p50 > 1e-9:
+            vol = min(snapshot.sigma / snapshot.sigma_p50, 1.0)
+
+        target_delta = abs(candidate.delta_ticks)
+        if target_delta <= 0 and candidate.half_spread is not None and self.tick_size > 0:
+            target_delta = max(candidate.half_spread / self.tick_size, 1.0)
+        spread_gap = max(0.0, (abs(state.delta_ticks) - target_delta) / max(target_delta, 1.0))
+        if spread_gap > 1.0:
+            spread_gap = 1.0
+
+        size_gap = 0.0
+        if candidate.quantity > 0:
+            size_gap = min(abs(state.quantity - candidate.quantity) / max(candidate.quantity, 1e-12), 1.0)
+        spread_gap = max(spread_gap, size_gap)
+
+        elapsed_ms = max((now - state.ts_created).total_seconds() * 1000.0, 0.0)
+        ttl_term = min(elapsed_ms / max(self.ttl_ms, 1.0), 1.0)
+
+        weights = cfg.weights
+        score = (
+            weights.drift * drift
+            + weights.ofi * ofi
+            + weights.vol * vol
+            + weights.spread_gap * spread_gap
+            + weights.ttl * ttl_term
+        )
+        score = max(score, ttl_term)
+        breakdown = {
+            "drift": drift,
+            "ofi": ofi,
+            "vol": vol,
+            "spread": spread_gap,
+            "ttl": ttl_term,
+            "size": size_gap,
+        }
+        return max(0.0, min(score, 1.0)), breakdown
+
+    def _should_replace(self, *, score: float, state: ActiveQuote, now: datetime) -> bool:
+        cfg = self._replace_config
+        if cfg is None:
+            return True
+        hold_elapsed = (now - state.ts_created).total_seconds() * 1000.0
+        if hold_elapsed < cfg.min_hold_ms:
+            return False
+        return score >= cfg.theta
+
+
+__all__ = ["QuoteRouter", "ActiveQuote"]

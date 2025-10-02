@@ -3,19 +3,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import log
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from core.types import OrderSide
 from core.utils import quantize
 
 
-@dataclass(frozen=True)
+@dataclass
 class QuoteConfig:
     tick_size: float
     lot_size: float
     min_spread_ticks: int
     max_spread_ticks: int
     max_shift_ticks: int
+    spread_scale: float = 1.0
 
 
 @dataclass
@@ -24,6 +25,9 @@ class QuoteCandidate:
     price: float
     quantity: float
     delta_ticks: int
+    reservation: float | None = None
+    half_spread: float | None = None
+    metadata: dict[str, float | str] | None = None
 
 
 def reservation_price(
@@ -66,7 +70,7 @@ def optimal_half_spread(
 
     intrinsic = (1.0 / gamma) * log(1.0 + gamma / hazard_k)
     diffusion = 0.5 * gamma * (sigma ** 2) * tau
-    half_spread = intrinsic + diffusion
+    half_spread = (intrinsic + diffusion) * max(config.spread_scale, 0.1)
 
     min_spread = config.min_spread_ticks * config.tick_size
     max_spread = config.max_spread_ticks * config.tick_size
@@ -84,6 +88,8 @@ def make_quote_candidates(
     reservation: float,
     half_spread: float,
     config: QuoteConfig,
+    custom_prices: Mapping[OrderSide, float] | None = None,
+    metadata: Mapping[OrderSide, dict[str, float | str]] | None = None,
 ) -> Iterable[QuoteCandidate]:
     """Build quantised quote candidates for each side."""
 
@@ -96,13 +102,24 @@ def make_quote_candidates(
         qty_q = quantize(qty, lot)
         if qty_q <= 0:
             continue
-        if side is OrderSide.BUY:
+        if custom_prices and side in custom_prices:
+            raw_price = custom_prices[side]
+        elif side is OrderSide.BUY:
             raw_price = reservation - half_spread
         else:
             raw_price = reservation + half_spread
         price_q = quantize(raw_price, tick)
         delta_ticks = int(round((reservation - price_q) / tick)) if side is OrderSide.BUY else int(round((price_q - reservation) / tick))
-        yield QuoteCandidate(side=side, price=price_q, quantity=qty_q, delta_ticks=delta_ticks)
+        meta = metadata.get(side) if metadata else None
+        yield QuoteCandidate(
+            side=side,
+            price=price_q,
+            quantity=qty_q,
+            delta_ticks=delta_ticks,
+            reservation=reservation,
+            half_spread=half_spread,
+            metadata=meta,
+        )
 
 
 __all__ = [

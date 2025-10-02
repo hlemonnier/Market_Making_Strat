@@ -10,12 +10,15 @@ SRC_PATH = ROOT / "src"
 if str(SRC_PATH) not in sys.path:
     sys.path.insert(0, str(SRC_PATH))
 
+import importlib
+
 import typer
 
 from calibration.as_autocal import ASAutoCalibrator
 from core.config import Settings, get_app_config
 from data.storage.repo import MarketDataRepository
-from strategy.as_v1.controller import load_strategy_config
+
+load_strategy_config = importlib.import_module("strategy.as.controller").load_strategy_config
 
 app = typer.Typer(help="Auto-calibrate Avellaneda–Stoikov parameters from recorded exposures.")
 

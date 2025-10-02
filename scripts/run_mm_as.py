@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
+import signal
 import sys
 from typing import Optional
 
@@ -16,7 +17,9 @@ if str(SRC_PATH) not in sys.path:
 import typer
 
 from accounting.reporting import SessionAccounting
+from analytics import KPIAggregator
 from core.config import AppConfig, Settings, get_app_config
+from core.run import RunManager
 from core.eventbus import EventBus
 from core.types import MarketDataEvent
 from data.binance.ws_stream import BinanceWebSocketStream
@@ -26,7 +29,12 @@ from replay.replayer import MarketDataReplayer
 from simulator.l1_engine import L1Engine
 from simulator.l2_engine import L2Engine
 from simulator.rules import PaperRules
-from strategy.as_v1.controller import AvellanedaStoikovV1, load_strategy_config
+from calibration.as_autocal import ASAutoCalibrator
+import importlib
+
+_as_module = importlib.import_module("strategy.as.controller")
+AvellanedaStoikovV1 = getattr(_as_module, "AvellanedaStoikovV1")
+load_strategy_config = getattr(_as_module, "load_strategy_config")
 
 app = typer.Typer(help="Run the AS strategy loop with the paper engine.")
 
@@ -74,6 +82,14 @@ def main(
         "--replay-speed",
         help="Speed factor for replay mode (ignored when streaming).",
     ),
+    autocal_interval: int = typer.Option(
+        0,
+        "--autocal-interval",
+        help="Run auto-calibration every N seconds (disabled when 0).",
+    ),
+    autocal_window: int = typer.Option(3600, help="Window (seconds) for auto-calibration inputs."),
+    autocal_fill_target: float = typer.Option(0.3, help="Target fill ratio at best quote."),
+    autocal_ticks_target: float = typer.Option(3.0, help="Target mid shift (in ticks) at Qmax."),
 ) -> None:
     """Run the strategy, ingest source, and paper engine concurrently."""
 
@@ -84,12 +100,38 @@ def main(
         bus: EventBus[MarketDataEvent] = EventBus()
         rules = PaperRules.from_settings(settings, symbol=effective_symbol)
         repo = MarketDataRepository(settings=settings)
-        TradingSink(repo=repo, bus=bus)
 
         strategy_config_path = ROOT / "configs" / "strategy" / "as.yml"
         strat_cfg = load_strategy_config(strategy_config_path)
+        strat_cfg.setdefault("quote", {})["symbol_meta"] = settings.symbol_meta
         if "refresh_ms" not in strat_cfg:
             strat_cfg["refresh_ms"] = 100
+
+        autocal_cfg = strat_cfg.get("autocal", {}) if isinstance(strat_cfg.get("autocal"), dict) else {}
+        effective_autocal_interval = autocal_interval
+        effective_autocal_window = autocal_window
+        effective_autocal_fill_target = autocal_fill_target
+        effective_autocal_ticks_target = autocal_ticks_target
+        if effective_autocal_interval <= 0 and autocal_cfg.get("enable"):
+            effective_autocal_interval = int(autocal_cfg.get("interval_s", 900))
+            effective_autocal_window = int(autocal_cfg.get("window_s", effective_autocal_window))
+            effective_autocal_fill_target = float(autocal_cfg.get("fill_ratio_target", effective_autocal_fill_target))
+            effective_autocal_ticks_target = float(autocal_cfg.get("ticks_target", effective_autocal_ticks_target))
+
+        mode = "live" if stream else "replay"
+        run_manager = RunManager(
+            repo=repo,
+            settings=settings,
+            app_config=app_cfg,
+            symbol=effective_symbol,
+            mode=mode,
+            strategy_config=strat_cfg,
+        )
+        await run_manager.register()
+        symbol_meta = settings.symbol_meta or {}
+        run_manager.update_stats(tick_size=symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode)
+
+        TradingSink(repo=repo, bus=bus, run_id=run_manager.run_id)
 
         ws_stream: BinanceWebSocketStream | None = None
         replayer: MarketDataReplayer | None = None
@@ -107,6 +149,9 @@ def main(
                 update_data["replay_to"] = to_dt
             app_cfg: AppConfig = settings.app.model_copy(update=update_data)
             replayer = MarketDataReplayer(settings=settings, repo=repo, bus=bus, config=app_cfg)
+            run_manager.update_stats(
+                replay={"from": from_dt, "to": to_dt, "speed": replay_speed}
+            )
 
         engine_cls = L2Engine if rules.fill_mode.upper() == "L2" else L1Engine
         engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=effective_symbol)
@@ -116,7 +161,35 @@ def main(
             bus=bus,
             repo=repo,
             config=strat_cfg,
+            run_id=run_manager.run_id,
         )
+        autocal_task: asyncio.Task[None] | None = None
+        if effective_autocal_interval > 0:
+            calibrator = ASAutoCalibrator(
+                repo=repo,
+                symbol=effective_symbol,
+                strategy_config=strat_cfg,
+                window_seconds=effective_autocal_window,
+                fill_ratio_target=effective_autocal_fill_target,
+                ticks_target=effective_autocal_ticks_target,
+            )
+
+            async def _autocal_loop() -> None:
+                while True:
+                    result = await calibrator.run()
+                    if result is not None:
+                        typer.echo(
+                            "[autocal] gamma={:.6f}, tau={:.2f}s, spread_scale={:.3f}, sigma={:.5f}".format(
+                                result.gamma,
+                                result.tau,
+                                result.spread_scale,
+                                result.sigma,
+                            )
+                        )
+                    await asyncio.sleep(max(effective_autocal_interval, 1))
+
+            autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
+
         accounting = SessionAccounting(mark_mode=rules.mark_mode)
         bus.subscribe("market_data", accounting.on_market_data)
         bus.subscribe("fills", accounting.on_fill)
@@ -134,29 +207,150 @@ def main(
             asyncio.create_task(controller.run(), name="strategy"),
             asyncio.create_task(_pnl_printer(), name="pnl_printer"),
         ]
+        if autocal_task is not None:
+            tasks.append(autocal_task)
 
         if ws_stream is not None:
             tasks.append(asyncio.create_task(ws_stream.run(), name="binance_stream"))
         elif replayer is not None:
             replay_task = asyncio.create_task(replayer.run(), name="replay")
+            tasks.append(replay_task)
 
-        try:
-            if replay_task is not None:
-                await replay_task
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+        stop_event = asyncio.Event()
+        stop_reason: dict[str, str] = {"value": "completed"}
+        loop = asyncio.get_running_loop()
+        registered_signals: list[signal.Signals] = []
+
+        def _make_signal_handler(sig_name: str):
+            def _handler() -> None:
+                if not stop_event.is_set():
+                    stop_reason["value"] = sig_name
+                    stop_event.set()
+            return _handler
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, _make_signal_handler(sig.name))
+            except (NotImplementedError, RuntimeError):  # pragma: no cover - platform guard
+                continue
             else:
-                await asyncio.gather(*tasks)
-        except asyncio.CancelledError:  # pragma: no cover - graceful shutdown
-            pass
+                registered_signals.append(sig)
+
+        if replay_task is not None:
+            def _on_replay_done(_task: asyncio.Task[None]) -> None:
+                if not stop_event.is_set():
+                    stop_reason["value"] = "replay_complete"
+                    stop_event.set()
+
+            replay_task.add_done_callback(_on_replay_done)
+
+        async def _watch_tasks() -> None:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                if task.cancelled():
+                    continue
+                exc = task.exception()
+                if exc is not None and not stop_event.is_set():
+                    stop_reason["value"] = "task_error"
+                    stop_event.set()
+                    break
+
+        watcher = asyncio.create_task(_watch_tasks(), name="task_watcher")
+
+        results: list[object] = []
+        try:
+            await stop_event.wait()
         finally:
+            for sig in registered_signals:
+                try:
+                    loop.remove_signal_handler(sig)
+                except RuntimeError:  # pragma: no cover - event loop closing
+                    pass
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if ws_stream is not None:
-                await ws_stream.stop()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        errors = [exc for exc in results if isinstance(exc, Exception) and not isinstance(exc, asyncio.CancelledError)]
+
+        if ws_stream is not None:
+            await ws_stream.stop()
+
+        try:
+            await controller.shutdown()
+        except Exception as exc:
+            errors.append(exc)
+
+        engine_metrics: dict[str, object] = {}
+        if hasattr(engine, "metrics_snapshot"):
+            try:
+                engine_metrics = engine.metrics_snapshot()
+            except Exception:  # pragma: no cover - defensive metrics collection
+                engine_metrics = {}
+
+        controller_metrics = controller.metrics_snapshot()
+        runtime_stats: dict[str, object] = {}
+        runtime_stats.update(controller_metrics)
+        if engine_metrics:
+            runtime_stats.update({k: v for k, v in engine_metrics.items() if k != "hazard"})
+            if "hazard" in engine_metrics:
+                runtime_stats["hazard"] = engine_metrics["hazard"]
+
+        if errors:
+            runtime_stats.setdefault("issues", []).extend(str(err) for err in errors)
+
+        run_manager.update_stats(**runtime_stats)
+        run_manager.update_stats(stop_reason=stop_reason["value"])
+        await run_manager.complete()
+
+        quote_cfg = strat_cfg.get("quote", {}) if isinstance(strat_cfg.get("quote"), dict) else {}
+        risk_cfg = strat_cfg.get("risk", {}) if isinstance(strat_cfg.get("risk"), dict) else {}
+        qmax = float(risk_cfg.get("qmax", 0.0))
+        ttl_ms = float(quote_cfg.get("ttl_ms", 0.0))
+        refresh_ms_cfg = strat_cfg.get("refresh_ms", quote_cfg.get("refresh_ms", 0))
+        refresh_ms = int(refresh_ms_cfg)
+        min_spread_ticks = int(quote_cfg.get("min_spread_ticks", 0))
+        max_spread_ticks = int(quote_cfg.get("max_spread_ticks", 0))
+
+        start_label = run_manager.started_at.astimezone(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
+        symbol_upper = effective_symbol.upper()
+        output_dir = ROOT / "logs" / "kpi" / f"{start_label}__{symbol_upper}__{mode}__{run_manager.run_id}"
+
+        aggregator = KPIAggregator(
+            repo=repo,
+            run_uuid=run_manager.run_id,
+            symbol=symbol_upper,
+            venue=settings.venue_key,
+            mode=mode,
+            started_at=run_manager.started_at,
+            ended_at=run_manager.ended_at or datetime.now(timezone.utc),
+            deterministic=run_manager.deterministic,
+            global_seed=run_manager.global_seed,
+            hazard_mode=run_manager.hazard_mode,
+            config=strat_cfg,
+            qmax=qmax,
+            ttl_ms=ttl_ms,
+            refresh_ms=refresh_ms,
+            min_spread_ticks=min_spread_ticks,
+            max_spread_ticks=max_spread_ticks,
+            runtime_stats=run_manager.runtime_stats,
+        )
+
+        summary = None
+        try:
+            summary = await aggregator.compute(output_dir)
+        finally:
             await repo.close()
+
+        if summary is not None:
+            for line in summary.console_lines:
+                typer.echo(line)
+
+        if errors:
+            typer.echo(f"Encountered {len(errors)} task error(s) during run shutdown:", err=True)
+            for err in errors:
+                typer.echo(f" - {err}", err=True)
 
     try:
         asyncio.run(_run())

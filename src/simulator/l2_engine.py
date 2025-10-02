@@ -5,7 +5,7 @@ import asyncio
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from core.config import Settings
 from core.eventbus import EventBus
@@ -70,6 +70,8 @@ class L2Engine:
         self.bus.subscribe("market_data", self._on_market_data)
         self.bus.subscribe("order_cancel", self._on_cancel_request)
         self._pending_cancels: set[str] = set()
+        self._events_processed = 0
+        self._resync_count = 0
 
     async def run(self) -> None:
         await self._ensure_book_ready()
@@ -154,6 +156,7 @@ class L2Engine:
             self._queue_model.add_order(order, book=self.book, ts=ts)
 
     async def _register_fills(self, order: Order, fills: List[Tuple[float, float]], *, liquidity: str) -> None:
+        last_fill_ts: datetime | None = None
         for price, qty in fills:
             if qty <= 0:
                 continue
@@ -171,7 +174,9 @@ class L2Engine:
                 ts_event=datetime.now(tz=timezone.utc),
                 ts_ingest=datetime.now(tz=timezone.utc),
                 source="paper_l2",
+                run_id=order.run_id,
             )
+            last_fill_ts = fill.ts_event
             self.risk.apply_fill(side=order.side, quantity=qty)
             if self._queue_model is not None and liquidity == "taker":
                 self._queue_model.handle_external_fill(order.order_id, qty)
@@ -180,11 +185,12 @@ class L2Engine:
         if order.status is OrderStatus.FILLED:
             self._resting_orders.pop(order.order_id, None)
             if self._queue_model is not None:
-                self._queue_model.remove(order.order_id)
+                self._queue_model.remove(order.order_id, ts=last_fill_ts, outcome="filled")
 
     async def _on_market_data(self, event: MarketDataEvent) -> None:
         if event.symbol != self.symbol:
             return
+        self._events_processed += 1
         self._last_event_ts = event.ts_event
         if event.type is EventType.DEPTH_UPDATE:
             payload = event.payload
@@ -263,7 +269,7 @@ class L2Engine:
                     continue
                 order.mark_cancelled()
                 self._resting_orders.pop(order.order_id, None)
-                self._queue_model.remove(order.order_id)
+                self._queue_model.remove(order.order_id, ts=action.ts_event, outcome="cancelled")
                 await self.bus.publish("order_updates", order)
 
     async def _on_cancel_request(self, request: CancelRequest) -> None:
@@ -278,7 +284,7 @@ class L2Engine:
         order.mark_cancelled()
         self._resting_orders.pop(order.order_id, None)
         if self._queue_model is not None:
-            self._queue_model.remove(order.order_id)
+            self._queue_model.remove(order.order_id, ts=datetime.now(tz=timezone.utc), outcome="cancelled")
         await self.bus.publish("order_updates", order)
 
     async def _evaluate_stop_orders(self, event_ts: datetime) -> None:
@@ -342,6 +348,8 @@ class L2Engine:
             if self._queue_model is not None:
                 self._queue_model.resync(book=self.book)
             self._depth_ready.set()
+            if not force:
+                self._resync_count += 1
 
     async def _ensure_queue_model(self) -> None:
         if self._hazard_loaded:
@@ -399,6 +407,21 @@ class L2Engine:
         delay_ms = max(0.0, base_ms + jitter)
         if delay_ms > 0:
             await asyncio.sleep(delay_ms / 1000)
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        hazard_stats: dict[str, Any] = {}
+        if self._queue_model is not None:
+            hazard_stats = self._queue_model.metrics_snapshot()
+            hazard_stats.setdefault("mode", getattr(self.rules, "queue_model", "hazard"))
+            hazard_stats.setdefault("rho_min", getattr(self._queue_model, "rho_min", None))
+            hazard_stats.setdefault("rho_max", getattr(self._queue_model, "rho_max", None))
+            hazard_stats.setdefault("rho_mean", None)
+        return {
+            "resync_count": self._resync_count,
+            "events_processed": self._events_processed,
+            "engine_dt_ms_mean": self._queue_dt_seconds * 1000.0,
+            "hazard": hazard_stats,
+        }
 
 
 __all__ = ["L2Engine"]

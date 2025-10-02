@@ -5,8 +5,9 @@ PYTHONPATH ?= src
 FROM ?=
 TO ?=
 SPEED ?=
+AUTOCAL_INTERVAL ?= 600
 
-.PHONY: install dev test lint fmt run backfill ingest replay paper strategy autocal live
+.PHONY: install dev test lint fmt run backfill ingest replay paper strategy autocal live live-cal
 
 install:
 	$(PIP) install -e .
@@ -45,3 +46,7 @@ autocal:
 
 live:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
+
+live-cal:
+	@echo "Starting live strategy with auto-calibration every $(AUTOCAL_INTERVAL)s"
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as --autocal-interval $(AUTOCAL_INTERVAL)

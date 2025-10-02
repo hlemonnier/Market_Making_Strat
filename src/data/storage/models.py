@@ -120,6 +120,7 @@ orders = Table(
     Column("ts_ack", DateTime(timezone=True), nullable=True),
     Column("ts_done", DateTime(timezone=True), nullable=True),
     Column("note", Text, nullable=True),
+    Column("run_id", UUID(as_uuid=True), nullable=True),
 )
 
 fills = Table(
@@ -138,6 +139,7 @@ fills = Table(
     Column("qty", Numeric(20, 10), nullable=False),
     Column("liquidity", liquidity_enum, nullable=False),
     Column("fee", Numeric(20, 10), nullable=False, server_default=text("0")),
+    Column("run_id", UUID(as_uuid=True), nullable=True),
 )
 
 mm_exposures = Table(
@@ -155,6 +157,7 @@ mm_exposures = Table(
     Column("spread_avg", Numeric(20, 10), nullable=True),
     Column("ofi_avg", Numeric(20, 10), nullable=True),
     Column("imbalance_avg", Numeric(20, 10), nullable=True),
+    Column("run_id", UUID(as_uuid=True), nullable=True),
 )
 
 mm_params = Table(
@@ -163,7 +166,7 @@ mm_params = Table(
     Column("id", BigInteger, primary_key=True, autoincrement=True),
     Column("ts", DateTime(timezone=True), nullable=False),
     Column("symbol", CITEXT, nullable=False),
-    Column("A", Numeric(20, 10), nullable=False),
+    Column("a", Numeric(20, 10), nullable=False),
     Column("k", Numeric(20, 10), nullable=False),
     Column("sigma", Numeric(20, 10), nullable=False),
     Column("gamma", Numeric(20, 10), nullable=False),
@@ -176,6 +179,7 @@ runs = Table(
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
     Column("started_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
+    Column("ended_at", DateTime(timezone=True), nullable=True),
     Column("symbol", CITEXT, nullable=False),
     Column("mode", Text, nullable=False),
     Column("deterministic", BOOLEAN, nullable=False),
@@ -184,6 +188,7 @@ runs = Table(
     Column("code_rev", Text, nullable=True),
     Column("config_hash", Text, nullable=True),
     Column("notes", Text, nullable=True),
+    Column("run_uuid", UUID(as_uuid=True), nullable=False, unique=True),
 )
 
 hazard_fit = Table(

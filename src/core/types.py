@@ -66,6 +66,7 @@ class Order:
     trigger_side: Literal["bid", "ask"] | None = None
     ts_triggered: datetime | None = None
     ttl_ms: float | None = None
+    run_id: str | None = None
     ts_ack: datetime | None = None
     ts_done: datetime | None = None
 
@@ -124,6 +125,7 @@ class Fill:
     ts_event: datetime
     ts_ingest: datetime
     source: Optional[str] = None
+    run_id: Optional[str] = None
 
 
 @dataclass(slots=True)

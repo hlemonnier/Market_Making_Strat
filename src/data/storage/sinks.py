@@ -17,6 +17,7 @@ class TradingSink:
 
     repo: MarketDataRepository
     bus: EventBus
+    run_id: str | None = None
 
     def __post_init__(self) -> None:
         self.bus.subscribe("orders_in", self._on_order_event)
@@ -25,13 +26,13 @@ class TradingSink:
 
     async def _on_order_event(self, order: Order) -> None:
         try:
-            await self.repo.upsert_order(order)
+            await self.repo.upsert_order(order, run_id=self.run_id)
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to persist order %s", order.order_id)
 
     async def _on_fill(self, fill: Fill) -> None:
         try:
-            await self.repo.insert_fill(fill)
+            await self.repo.insert_fill(fill, run_id=self.run_id)
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Failed to persist fill for order %s", fill.order_id)
 

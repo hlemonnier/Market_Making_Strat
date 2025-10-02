@@ -29,15 +29,17 @@ class OrderManager:
         tif: str = "DAY",
         stop_price: float | None = None,
         trigger_side: str | None = None,
+        run_id: str | None = None,
+        client_id: str | None = None,
     ) -> Order:
         tif_value = tif.upper()
         if self.allowed_tifs is not None and tif_value not in self.allowed_tifs:
             raise ValueError(f"TIF '{tif}' is not allowed; permitted values: {sorted(self.allowed_tifs)}")
 
-        client_id = f"{self.symbol}-{next(self._id_iter)}"
+        client_label = client_id or f"{self.symbol}-{next(self._id_iter)}"
         order = Order(
             order_id=str(uuid.uuid4()),
-            client_id=client_id,
+            client_id=client_label,
             symbol=self.symbol,
             venue=self.venue,
             side=side,
@@ -48,6 +50,7 @@ class OrderManager:
             tif=tif_value,
             stop_price=stop_price,
             trigger_side=trigger_side,
+            run_id=run_id,
         )
         if stop_price is None:
             order.mark_working()

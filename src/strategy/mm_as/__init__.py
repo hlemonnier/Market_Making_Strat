@@ -1,1 +1,0 @@
-"""Avellaneda–Stoikov strategy components."""

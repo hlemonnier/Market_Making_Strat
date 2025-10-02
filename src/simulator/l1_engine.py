@@ -28,6 +28,7 @@ class L1Engine:
         self.bus.subscribe("market_data", self._on_market_data)
         self.bus.subscribe("order_cancel", self._on_cancel_request)
         self._pending_cancels: set[str] = set()
+        self._events_processed = 0
 
     async def run(self) -> None:
         async for order in self.bus.iter_queue("orders_in"):
@@ -38,6 +39,7 @@ class L1Engine:
     async def _on_market_data(self, event: MarketDataEvent) -> None:
         if event.symbol != self.symbol:
             return
+        self._events_processed += 1
         if event.type is EventType.BOOK_TICKER:
             payload = event.payload
             bid_price = float(payload.get("bid_price", 0.0))
@@ -145,6 +147,7 @@ class L1Engine:
             ts_event=now,
             ts_ingest=datetime.now(tz=timezone.utc),
             source="paper_l1",
+            run_id=order.run_id,
         )
         await self.bus.publish("fills", fill)
         await self.bus.publish("order_updates", order)
@@ -159,6 +162,14 @@ class L1Engine:
             return
         order.mark_cancelled()
         await self.bus.publish("order_updates", order)
+
+    def metrics_snapshot(self) -> dict[str, float | int | dict[str, object]]:
+        return {
+            "events_processed": self._events_processed,
+            "resync_count": 0,
+            "engine_dt_ms_mean": None,
+            "hazard": {},
+        }
 
 
 __all__ = ["L1Engine"]

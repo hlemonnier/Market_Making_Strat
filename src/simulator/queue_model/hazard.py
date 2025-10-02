@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import random
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Mapping, Sequence
@@ -39,6 +40,13 @@ class _HazardState:
     rng: random.Random
     created_at: datetime
     expiry: datetime | None
+    queue_initial: float
+    delta_ticks: int | None = None
+    predicted_ttf_ms: float | None = None
+    predicted_fill_prob: float | None = None
+    prediction_recorded: bool = False
+    ttf_recorded: bool = False
+    outcome_recorded: bool = False
 
 
 @dataclass(slots=True)
@@ -129,6 +137,9 @@ class HazardQueueModel:
         self._last_best_bid_price: float | None = None
         self._last_best_ask_price: float | None = None
         self._ofi_value: float = 0.0
+        self._rho_samples: List[float] = []
+        self._ttf_errors_ms: List[float] = []
+        self._fr_abs_error_by_delta: Dict[int, List[float]] = defaultdict(list)
 
     def add_order(self, order: Order, *, book: OrderBook, ts: datetime) -> None:
         queue_ahead = self._depth_at_price(book, order.side, order.price)
@@ -139,11 +150,19 @@ class HazardQueueModel:
             rng=self._spawn_rng(order.order_id),
             created_at=ts,
             expiry=self._resolve_expiry(order, ts),
+            queue_initial=max(queue_ahead, 0.0),
         )
         self._states[order.order_id] = state
 
-    def remove(self, order_id: str) -> None:
-        self._states.pop(order_id, None)
+    def remove(self, order_id: str, *, ts: datetime | None = None, outcome: str | None = None) -> None:
+        state = self._states.pop(order_id, None)
+        if state is None:
+            return
+        ts_event = ts or datetime.now(tz=timezone.utc)
+        if outcome == "filled":
+            self._record_fill_event(state, ts_event)
+        elif outcome == "cancelled":
+            self._record_cancel_event(state, ts_event)
 
     def resync(self, *, book: OrderBook) -> None:
         for state in self._states.values():
@@ -155,8 +174,10 @@ class HazardQueueModel:
         if state is None:
             return
         state.qty_remaining = max(state.qty_remaining - quantity, 0.0)
+        if not state.outcome_recorded:
+            self._record_fill_event(state, datetime.now(tz=timezone.utc))
         if state.qty_remaining <= _EPS:
-            self.remove(order_id)
+            self.remove(order_id, ts=datetime.now(tz=timezone.utc), outcome="filled")
 
     def advance(self, *, ts: datetime, book: OrderBook) -> List[HazardFillEvent | HazardCancelEvent]:
         if not self._states:
@@ -184,8 +205,9 @@ class HazardQueueModel:
         for order_id, state in list(self._states.items()):
             order = state.order
             if state.expiry is not None and ts >= state.expiry:
+                self._record_cancel_event(state, ts, reason="ttl_expired")
                 actions.append(HazardCancelEvent(order_id=order_id, order=order, reason="ttl_expired", ts_event=ts))
-                self.remove(order_id)
+                self.remove(order_id, ts=ts, outcome="cancelled")
                 continue
             depth_lvl = self._depth_at_price(book, order.side, order.price)
             depth_side = self._depth_side(book, order.side, order.price)
@@ -193,12 +215,13 @@ class HazardQueueModel:
             features = self._build_features(order, depth_lvl, depth_side)
             rho_mo, rho_cancel = self._compute_rates(features, order=order, depth_lvl=depth_lvl, depth_side=depth_side)
             quantum = self._quantum(depth_lvl)
+            share = self._share(state, depth_lvl)
+            self._ensure_prediction(state, features, rho_mo, rho_cancel, depth_lvl, share, quantum)
             depleted = self._sample_poisson((rho_mo + rho_cancel) * dt / quantum, state.rng) * quantum
             if depleted > 0:
                 state.queue_ahead = max(state.queue_ahead - depleted, 0.0)
             if state.queue_ahead > _EPS:
                 continue
-            share = self._share(state, depth_lvl)
             fills_qty = self._sample_poisson((rho_mo * share) * dt / quantum, state.rng) * quantum
             if fills_qty <= 0:
                 continue
@@ -207,10 +230,88 @@ class HazardQueueModel:
                 continue
             state.qty_remaining = max(state.qty_remaining - actual, 0.0)
             price = order.price or self._mid_price(book) or 0.0
+            self._record_fill_event(state, ts)
             actions.append(HazardFillEvent(order_id=order_id, order=order, price=price, quantity=actual, ts_event=ts))
             if state.qty_remaining <= _EPS:
-                self.remove(order_id)
+                self.remove(order_id, ts=ts, outcome="filled")
         return actions
+
+    def _ensure_prediction(
+        self,
+        state: _HazardState,
+        features: Mapping[str, float],
+        rho_mo: float,
+        rho_cancel: float,
+        depth_lvl: float,
+        share: float,
+        quantum: float,
+    ) -> None:
+        if state.prediction_recorded:
+            return
+        rho_total = max(rho_mo + rho_cancel, 0.0)
+        queue_clear_s = None
+        if rho_total > _EPS:
+            queue_clear_s = state.queue_initial / rho_total
+        fill_share_rate = rho_mo * max(share, _EPS)
+        first_fill_s = None
+        if fill_share_rate > _EPS:
+            first_fill_s = max(quantum, _EPS) / fill_share_rate
+        predicted_s = None
+        if queue_clear_s is not None and first_fill_s is not None:
+            predicted_s = queue_clear_s + first_fill_s
+        elif queue_clear_s is not None:
+            predicted_s = queue_clear_s
+        elif first_fill_s is not None:
+            predicted_s = first_fill_s
+        if predicted_s is not None:
+            state.predicted_ttf_ms = predicted_s * 1000.0
+        if rho_total > _EPS:
+            state.predicted_fill_prob = min(1.0, max(0.0, rho_mo / rho_total))
+            delta_raw = features.get("delta")
+            if delta_raw is not None:
+                state.delta_ticks = int(round(delta_raw))
+        state.prediction_recorded = True
+        if rho_total > 0:
+            self._rho_samples.append(rho_total)
+
+    def _record_fill_event(self, state: _HazardState, ts: datetime) -> None:
+        if state.predicted_ttf_ms is not None and not state.ttf_recorded:
+            actual_ms = max((ts - state.created_at).total_seconds() * 1000.0, 0.0)
+            self._ttf_errors_ms.append(abs(state.predicted_ttf_ms - actual_ms))
+            state.ttf_recorded = True
+        self._record_fill_probability(state, filled=True)
+
+    def _record_cancel_event(self, state: _HazardState, ts: datetime, *, reason: str | None = None) -> None:
+        _ = reason  # reserved for future detailed metrics
+        self._record_fill_probability(state, filled=False)
+
+    def _record_fill_probability(self, state: _HazardState, *, filled: bool) -> None:
+        if state.outcome_recorded:
+            return
+        if state.predicted_fill_prob is None:
+            state.outcome_recorded = True
+            return
+        delta = state.delta_ticks if state.delta_ticks is not None else 0
+        actual = 1.0 if filled else 0.0
+        error_pp = abs(state.predicted_fill_prob - actual) * 100.0
+        self._fr_abs_error_by_delta[delta].append(error_pp)
+        state.outcome_recorded = True
+
+    def metrics_snapshot(self) -> Dict[str, object]:
+        snapshot: Dict[str, object] = {}
+        if self._rho_samples:
+            snapshot["rho_min"] = min(self._rho_samples)
+            snapshot["rho_max"] = max(self._rho_samples)
+            snapshot["rho_mean"] = _mean(self._rho_samples)
+        if self._ttf_errors_ms:
+            snapshot["ttf_mae_ms_pred_vs_obs"] = _mean(self._ttf_errors_ms)
+        if self._fr_abs_error_by_delta:
+            snapshot["fr_abs_error_pp_by_delta"] = {
+                str(delta): _mean(errors)
+                for delta, errors in self._fr_abs_error_by_delta.items()
+                if errors
+            }
+        return snapshot
 
     def _build_features(self, order: Order, depth_lvl: float, depth_side: float) -> Mapping[str, float]:
         mid = self._last_mid if self._last_mid is not None else order.price
@@ -427,6 +528,13 @@ class HazardQueueModel:
         if ttl_ms is None:
             return None
         return ts + timedelta(milliseconds=float(ttl_ms))
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    seq = [float(v) for v in values if v is not None]
+    if not seq:
+        return None
+    return sum(seq) / len(seq)
 
 
 __all__ = [

@@ -1,12 +1,13 @@
 """Unit tests for Avellaneda–Stoikov quote computation helpers."""
 from __future__ import annotations
 
-from strategy.as_v1.quoting import (
-    QuoteConfig,
-    make_quote_candidates,
-    optimal_half_spread,
-    reservation_price,
-)
+import importlib
+
+quoting = importlib.import_module("strategy.as.quoting")
+QuoteConfig = quoting.QuoteConfig
+reservation_price = quoting.reservation_price
+optimal_half_spread = quoting.optimal_half_spread
+make_quote_candidates = quoting.make_quote_candidates
 from core.types import OrderSide
 
 
