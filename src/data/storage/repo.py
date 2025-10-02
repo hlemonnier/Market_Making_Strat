@@ -199,7 +199,7 @@ class MarketDataRepository:
         result = await self._execute(stmt)
         return result.rowcount or 0
 
-    async def upsert_order(self, order: Order, *, note: str | None = None) -> None:
+    async def upsert_order(self, order: Order, *, note: str | None = None, run_id: str | None = None) -> None:
         try:
             order_id = _ensure_uuid(order.order_id)
         except (TypeError, ValueError):
@@ -227,6 +227,7 @@ class MarketDataRepository:
             "ts_ack": _optional_datetime(order.ts_ack),
             "ts_done": _optional_datetime(order.ts_done),
             "note": note,
+            "run_id": run_id or order.run_id,
         }
         stmt = insert(m.orders).values(record).on_conflict_do_update(
             index_elements=[m.orders.c.id],
@@ -234,7 +235,7 @@ class MarketDataRepository:
         )
         await self._execute(stmt)
 
-    async def insert_fill(self, fill: Fill) -> None:
+    async def insert_fill(self, fill: Fill, *, run_id: str | None = None) -> None:
         try:
             order_id = _ensure_uuid(fill.order_id)
         except (TypeError, ValueError):
@@ -248,6 +249,7 @@ class MarketDataRepository:
             "qty": _to_decimal_str(fill.quantity),
             "liquidity": fill.liquidity.upper(),
             "fee": _to_decimal_str(fill.fee),
+            "run_id": run_id or fill.run_id,
         }
         stmt = insert(m.fills).values(record)
         await self._execute(stmt)
@@ -270,6 +272,7 @@ class MarketDataRepository:
                     "spread_avg": _decimal_or_none(row.get("spread_avg")),
                     "ofi_avg": _decimal_or_none(row.get("ofi_avg")),
                     "imbalance_avg": _decimal_or_none(row.get("imbalance_avg")),
+                    "run_id": row.get("run_id"),
                 }
             )
         stmt = insert(m.mm_exposures).values(payload)
@@ -280,7 +283,7 @@ class MarketDataRepository:
         record = {
             "ts": _ensure_datetime(params["ts"]),
             "symbol": _symbol_upper(params["symbol"]),
-            "A": _to_decimal_str(params["A"]),
+            "a": _to_decimal_str(params["A"]),
             "k": _to_decimal_str(params["k"]),
             "sigma": _to_decimal_str(params["sigma"]),
             "gamma": _to_decimal_str(params["gamma"]),
@@ -308,6 +311,7 @@ class MarketDataRepository:
         *,
         start_ts: datetime | None,
         end_ts: datetime | None,
+        run_id: str | None = None,
     ) -> list[Mapping[str, Any]]:
         stmt = select(
             m.mm_exposures.c.delta_ticks,
@@ -320,7 +324,49 @@ class MarketDataRepository:
             stmt = stmt.where(m.mm_exposures.c.ts_end >= start_ts)
         if end_ts is not None:
             stmt = stmt.where(m.mm_exposures.c.ts_start <= end_ts)
+        if run_id is not None:
+            stmt = stmt.where(m.mm_exposures.c.run_id == run_id)
         stmt = stmt.group_by(m.mm_exposures.c.delta_ticks)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+    async def fetch_orders_by_run(self, run_id: str) -> list[Mapping[str, Any]]:
+        stmt = select(m.orders).where(m.orders.c.run_id == run_id)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+    async def fetch_fills_by_run(self, run_id: str) -> list[Mapping[str, Any]]:
+        stmt = select(m.fills).where(m.fills.c.run_id == run_id).order_by(m.fills.c.ts)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+    async def fetch_exposures_by_run(self, run_id: str) -> list[Mapping[str, Any]]:
+        stmt = select(m.mm_exposures).where(m.mm_exposures.c.run_id == run_id)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            rows = result.fetchall()
+        return [dict(row._mapping) for row in rows]
+
+    async def fetch_bbo_rows(
+        self,
+        symbol: str,
+        *,
+        start_ts: datetime,
+        end_ts: datetime,
+    ) -> list[Mapping[str, Any]]:
+        stmt = (
+            select(m.md_bbo)
+            .where(m.md_bbo.c.symbol == _symbol_upper(symbol))
+            .where(m.md_bbo.c.ts >= start_ts)
+            .where(m.md_bbo.c.ts <= end_ts)
+            .order_by(m.md_bbo.c.ts)
+        )
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
             rows = result.fetchall()
@@ -332,12 +378,17 @@ class MarketDataRepository:
         *,
         start_ts: datetime | None,
         end_ts: datetime | None,
+        run_id: str | None = None,
     ) -> list[Mapping[str, Any]]:
         stmt = (
             select(
                 m.fills.c.ts,
                 m.fills.c.qty,
+                m.fills.c.px,
+                m.fills.c.fee,
+                m.fills.c.liquidity,
                 m.orders.c.side,
+                m.fills.c.run_id,
             )
             .select_from(m.fills.join(m.orders, m.fills.c.order_id == m.orders.c.id))
             .where(m.fills.c.symbol == _symbol_upper(symbol))
@@ -346,6 +397,8 @@ class MarketDataRepository:
             stmt = stmt.where(m.fills.c.ts >= start_ts)
         if end_ts is not None:
             stmt = stmt.where(m.fills.c.ts <= end_ts)
+        if run_id is not None:
+            stmt = stmt.where(m.fills.c.run_id == run_id)
         stmt = stmt.order_by(m.fills.c.ts)
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
@@ -355,6 +408,8 @@ class MarketDataRepository:
     async def register_run(
         self,
         *,
+        run_uuid: uuid.UUID,
+        started_at: datetime,
         symbol: str,
         mode: str,
         deterministic: bool,
@@ -368,6 +423,8 @@ class MarketDataRepository:
             insert(m.runs)
             .values(
                 {
+                    "run_uuid": run_uuid,
+                    "started_at": started_at,
                     "symbol": _symbol_upper(symbol),
                     "mode": mode,
                     "deterministic": deterministic,
@@ -383,6 +440,21 @@ class MarketDataRepository:
         result = await self._execute(stmt)
         row = result.first()
         return int(row[0]) if row else 0
+
+    async def complete_run(self, run_uuid: uuid.UUID, *, ended_at: datetime, status: str | None = None, notes: str | None = None) -> None:
+        values: dict[str, Any] = {"ended_at": ended_at}
+        if notes:
+            values["notes"] = notes
+        stmt = m.runs.update().where(m.runs.c.run_uuid == run_uuid).values(**values)
+        async with self.engine.begin() as conn:
+            await conn.execute(stmt)
+
+    async def get_run(self, run_uuid: uuid.UUID) -> Mapping[str, Any] | None:
+        stmt = select(m.runs).where(m.runs.c.run_uuid == run_uuid)
+        async with self.engine.connect() as conn:
+            result = await conn.execute(stmt)
+            row = result.first()
+        return dict(row._mapping) if row else None
 
     # ------------------------------------------------------------------
     # Query helpers
