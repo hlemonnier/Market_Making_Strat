@@ -35,12 +35,10 @@ def solve_gamma_for_target(
     max_gamma = max(max_gamma, min_gamma)
 
     denom = max((sigma_abs ** 2) * tau, _EPS)
-    gamma = initial if initial and initial > 0 else (2.0 * delta_target) / denom
+    gamma = initial if initial and initial > 0 else delta_target / denom
     gamma = min(max(gamma, min_gamma), max_gamma)
 
     for _ in range(max(iterations, 0)):
-        if gamma <= min_gamma or gamma >= max_gamma:
-            break
         log_term = math.log1p(gamma / k)
         f_val = (log_term / gamma) + 0.5 * gamma * (sigma_abs ** 2) * tau - delta_target
         denom_term = gamma * gamma

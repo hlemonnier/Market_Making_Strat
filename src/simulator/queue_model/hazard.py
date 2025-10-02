@@ -140,6 +140,7 @@ class HazardQueueModel:
         self._rho_samples: List[float] = []
         self._ttf_errors_ms: List[float] = []
         self._fr_abs_error_by_delta: Dict[int, List[float]] = defaultdict(list)
+        self._variance_dt_floor = max(float(config.get("variance_dt_floor_s", 0.05)), 1e-6)
 
     def add_order(self, order: Order, *, book: OrderBook, ts: datetime) -> None:
         queue_ahead = self._depth_at_price(book, order.side, order.price)
@@ -476,7 +477,8 @@ class HazardQueueModel:
             log_ret = math.log(mid / max(self._last_mid, _EPS))
         except (ValueError, ZeroDivisionError):
             log_ret = 0.0
-        sqrt_dt = math.sqrt(max(dt, 1e-6))
+        dt_eff = max(dt, self._variance_dt_floor)
+        sqrt_dt = math.sqrt(dt_eff)
         scaled = log_ret / sqrt_dt
         self._ewma_var = decay * self._ewma_var + (1 - decay) * (scaled ** 2)
         self._last_mid = mid

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Dict, Optional
 
 from core.types import EventType, Fill, MarketDataEvent
 
@@ -17,6 +17,20 @@ class SessionReport:
     fees_paid: float
     unrealised_pnl: float
     total_pnl: float
+
+
+@dataclass
+class SymbolSessionReport(SessionReport):
+    symbol: str
+    fills: int
+    last_mid: Optional[float] = None
+
+
+@dataclass
+class MultiSessionReport:
+    total: SessionReport
+    per_symbol: list[SymbolSessionReport]
+    fills_total: int
 
 
 @dataclass
@@ -62,4 +76,99 @@ class SessionAccounting:
         )
 
 
-__all__ = ["SessionReport", "SessionAccounting"]
+@dataclass
+class _SymbolAccounting:
+    ledger: Ledger = field(default_factory=Ledger)
+    last_bid: Optional[float] = None
+    last_ask: Optional[float] = None
+    last_mid: Optional[float] = None
+    fills: int = 0
+
+
+@dataclass
+class MultiSessionAccounting:
+    """Aggregate SessionAccounting across multiple symbols."""
+
+    mark_mode: str = "bid_ask"
+    _symbols: Dict[str, _SymbolAccounting] = field(default_factory=dict)
+
+    def _ensure(self, symbol: str) -> _SymbolAccounting:
+        store = self._symbols.get(symbol)
+        if store is None:
+            store = _SymbolAccounting()
+            self._symbols[symbol] = store
+        return store
+
+    async def on_fill(self, fill: Fill) -> None:
+        symbol_store = self._ensure(fill.symbol)
+        symbol_store.ledger.apply_fill(side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee)
+        symbol_store.fills += 1
+
+    async def on_market_data(self, event: MarketDataEvent) -> None:
+        if event.type is not EventType.BOOK_TICKER:
+            return
+        store = self._ensure(event.symbol)
+        payload = event.payload
+        bid = float(payload.get("bid_price", 0.0)) or None
+        ask = float(payload.get("ask_price", 0.0)) or None
+        if bid is not None:
+            store.last_bid = bid
+        if ask is not None:
+            store.last_ask = ask
+        if bid is not None and ask is not None:
+            store.last_mid = (bid + ask) / 2
+
+    def _mark(self, store: _SymbolAccounting) -> tuple[float, float]:
+        if self.mark_mode.lower() == "mid":
+            unrealised = mid_mark(store.ledger.position, store.last_mid)
+        else:
+            unrealised = conservative_mark(store.ledger.position, store.last_bid, store.last_ask)
+        total = store.ledger.cash + unrealised
+        return unrealised, total
+
+    def snapshot(self) -> MultiSessionReport:
+        reports: list[SymbolSessionReport] = []
+        agg_cash = 0.0
+        agg_position = 0.0
+        agg_fees = 0.0
+        agg_unreal = 0.0
+        agg_total = 0.0
+        agg_fills = 0
+        for symbol, store in sorted(self._symbols.items()):
+            unrealised, total = self._mark(store)
+            agg_cash += store.ledger.cash
+            agg_position += store.ledger.position
+            agg_fees += store.ledger.fees_paid
+            agg_unreal += unrealised
+            agg_total += total
+            agg_fills += store.fills
+            reports.append(
+                SymbolSessionReport(
+                    symbol=symbol,
+                    cash=store.ledger.cash,
+                    position=store.ledger.position,
+                    fees_paid=store.ledger.fees_paid,
+                    unrealised_pnl=unrealised,
+                    total_pnl=total,
+                    fills=store.fills,
+                    last_mid=store.last_mid,
+                )
+            )
+
+        total_report = SessionReport(
+            cash=agg_cash,
+            position=agg_position,
+            fees_paid=agg_fees,
+            unrealised_pnl=agg_unreal,
+            total_pnl=agg_total,
+        )
+        return MultiSessionReport(total=total_report, per_symbol=reports, fills_total=agg_fills)
+
+
+__all__ = [
+    "SessionReport",
+    "SymbolSessionReport",
+    "MultiSessionReport",
+    "SessionAccounting",
+    "MultiSessionAccounting",
+]

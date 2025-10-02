@@ -89,6 +89,7 @@ class ASAutoCalibrator:
         self.half_life_s = float(vol_cfg.get("ewma_half_life_s", 60.0))
         self.sigma_floor = max(float(vol_cfg.get("floor", 1e-4)), 5e-5)
         self.sigma_ceil = min(float(vol_cfg.get("ceil", 5e-2)), 5e-2)
+        self.variance_dt_floor = max(float(vol_cfg.get("variance_dt_floor_s", 0.05)), 1e-6)
         self.hazard_fallback_A = float(hazard_cfg.get("A", 5.0))
         self.hazard_fallback_k = float(hazard_cfg.get("k", 0.7))
 
@@ -182,7 +183,8 @@ class ASAutoCalibrator:
                 prev_mid = mid
                 prev_ts = ts
                 continue
-            sqrt_dt = math.sqrt(max(dt, 1e-6))
+            dt_eff = max(dt, self.variance_dt_floor)
+            sqrt_dt = math.sqrt(dt_eff)
             scaled = log_ret / sqrt_dt
             ewma_var = (1 - alpha) * ewma_var + alpha * scaled * scaled
             prev_mid = mid
@@ -241,13 +243,15 @@ class ASAutoCalibrator:
             mid = 1.0
         sigma_abs = max(sigma_rel * mid, 1e-8)
         delta_target = max(self.ticks_target * self.tick_size, EPS)
-        initial = None
-        if prev_gamma is not None:
+        tau_eff = min(max(tau, 1e-3), self.ttl_seconds)
+        qmax = max(self.qmax, EPS)
+        initial = delta_target / max(qmax * (sigma_abs ** 2) * tau_eff, 1e-12)
+        if prev_gamma is not None and prev_gamma > 0:
             initial = prev_gamma
         gamma_candidate = solve_gamma_for_target(
             delta_target=delta_target,
             sigma_abs=sigma_abs,
-            tau=max(tau, 1e-3),
+            tau=tau_eff,
             k=hazard_k,
             initial=initial,
             min_gamma=self.gamma_min,

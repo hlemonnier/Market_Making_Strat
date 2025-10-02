@@ -23,6 +23,8 @@ def _make_controller(inventory: float = 0.0) -> AvellanedaStoikovV1:
     ctrl.size_decay = "linear"
     ctrl.size_base = 0.01
     ctrl.size_floor = 0.002
+    ctrl.inventory_size_kappa = 0.0
+    ctrl.inventory_gate_threshold = 2.0
     ctrl.v15_config = SimpleNamespace(
         sizing=SizingConfig.from_mapping({"qahead_ref_multiplier": 1.0, "floor": 0.002})
     )

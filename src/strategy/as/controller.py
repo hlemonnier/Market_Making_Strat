@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -101,6 +102,7 @@ class AvellanedaStoikovV1:
         self.size_decay = str(quote_cfg.get("size_decay", "linear")).lower()
         self.spread_scale = float(quote_cfg.get("spread_scale", 1.0))
         self.quote_config.spread_scale = self.spread_scale
+        self.inventory_size_kappa = float(quote_cfg.get("inventory_size_kappa", 0.75))
 
         kill_cfg = risk_cfg.get("kill_switch", {})
         kill_switch = KillSwitchConfig(
@@ -113,6 +115,7 @@ class AvellanedaStoikovV1:
             kill_switch=kill_switch,
             advanced=self.v15_config.killswitch,
         )
+        self.inventory_gate_threshold = float(risk_cfg.get("inventory_gate_threshold", 0.7))
 
         self.features = FeatureExtractor(
             half_life_s=float(vol_cfg.get("ewma_half_life_s", 60.0)),
@@ -120,6 +123,7 @@ class AvellanedaStoikovV1:
             ceil=float(vol_cfg.get("ceil", 5e-2)),
             tick_size=self.tick_size,
             velocity_window_s=max(self.v15_config.latency.lookback_ms / 1000.0, 0.05),
+            variance_dt_floor_s=float(vol_cfg.get("variance_dt_floor_s", 0.05)),
         )
         self.hazard_fallback = HazardParams(
             A=float(hazard_cfg.get("A", 5.0)),
@@ -161,6 +165,7 @@ class AvellanedaStoikovV1:
         self._last_params_ts: datetime | None = None
         self._last_params_check_ts: datetime | None = None
         self._param_refresh_interval = timedelta(seconds=30)
+        self._last_gamma_log_ts: datetime | None = None
 
         # Subscriptions
         self.bus.subscribe("market_data", self._on_market_data)
@@ -253,8 +258,10 @@ class AvellanedaStoikovV1:
         self._evaluate_pending_toxicity(now=now)
 
     def _compute_sizes(self, snapshot: 'FeatureSnapshot') -> tuple[dict[OrderSide, float], dict[OrderSide, dict[str, float]]]:
-        q_abs = abs(self.inventory_mgr.inventory)
-        ratio = min(q_abs / self.inventory_mgr.qmax, 1.0)
+        inventory = self.inventory_mgr.inventory
+        qmax = self.inventory_mgr.qmax
+        q_abs = abs(inventory)
+        ratio = min(q_abs / qmax, 1.0) if qmax > 0 else 0.0
         if self.size_decay == "sqrt":
             inventory_factor = (max(0.0, 1.0 - ratio)) ** 0.5
         else:
@@ -264,15 +271,31 @@ class AvellanedaStoikovV1:
         metadata: dict[OrderSide, dict[str, float]] = {}
 
         queue_floor = max(self.size_floor, self.v15_config.sizing.floor)
+        inv_ratio = inventory / qmax if qmax > 0 else 0.0
+        gate_threshold = max(self.inventory_gate_threshold, 0.0)
+        gate_active = qmax > 0 and q_abs >= gate_threshold * qmax
+        skew_coeff = max(self.inventory_size_kappa, 0.0)
+        skew_term = -inv_ratio
+
         for side in (OrderSide.BUY, OrderSide.SELL):
-            if side is OrderSide.BUY and self.inventory_mgr.inventory >= self.inventory_mgr.qmax:
+            if side is OrderSide.BUY and inventory >= qmax:
                 sizes[side] = 0.0
-                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0}
+                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
                 continue
-            if side is OrderSide.SELL and self.inventory_mgr.inventory <= -self.inventory_mgr.qmax:
+            if side is OrderSide.SELL and inventory <= -qmax:
                 sizes[side] = 0.0
-                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0}
+                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
                 continue
+
+            if gate_active:
+                if inventory > 0 and side is OrderSide.BUY:
+                    sizes[side] = 0.0
+                    metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                    continue
+                if inventory < 0 and side is OrderSide.SELL:
+                    sizes[side] = 0.0
+                    metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                    continue
 
             queue_ahead = snapshot.bid_size if side is OrderSide.BUY else snapshot.ask_size
             depth_median = snapshot.depth_median_bid if side is OrderSide.BUY else snapshot.depth_median_ask
@@ -284,10 +307,20 @@ class AvellanedaStoikovV1:
 
             base_size = self.size_base * inventory_factor
             size = max(queue_floor, base_size * queue_factor)
+            if skew_coeff > 0 and qmax > 0:
+                if side is OrderSide.BUY:
+                    multiplier = max(0.0, 1.0 + skew_coeff * skew_term)
+                else:
+                    multiplier = max(0.0, 1.0 - skew_coeff * skew_term)
+                size *= multiplier
+            else:
+                multiplier = 1.0
+
             sizes[side] = size
             metadata[side] = {
                 "inventory_factor": inventory_factor,
                 "queue_factor": queue_factor,
+                "inventory_skew": multiplier,
             }
 
         return sizes, metadata
@@ -545,13 +578,16 @@ class AvellanedaStoikovV1:
                 mid = 1.0
         sigma_abs = max(sigma_effective * mid, 1e-8)
         delta_target = max(self._ticks_target * self.tick_size, 1e-9)
+        tau_eff = max(self.tau, 1e-3)
+        qmax = max(self.inventory_mgr.qmax, 1e-9)
+        gamma_seed = delta_target / max(qmax * (sigma_abs ** 2) * tau_eff, 1e-12)
         hazard = self.hazard_params or self.hazard_fallback
         gamma_calc = solve_gamma_for_target(
             delta_target=delta_target,
             sigma_abs=sigma_abs,
-            tau=self.tau,
+            tau=tau_eff,
             k=hazard.k,
-            initial=self.gamma,
+            initial=gamma_seed,
             min_gamma=1e-7,
             max_gamma=1e-3,
             iterations=1,
@@ -561,10 +597,20 @@ class AvellanedaStoikovV1:
             LOGGER.warning("Gamma clamped to lower bound 1e-7")
         elif abs(self.gamma - 1e-3) <= 1e-12:
             LOGGER.warning("Gamma clamped to upper bound 1e-3")
+        shift_ticks = (self.gamma * (sigma_abs ** 2) * tau_eff * qmax) / max(self.tick_size, 1e-9)
+        params_section = self.config.setdefault("params", {})
+        params_section.update({"shift_ticks_at_qmax": shift_ticks})
+        if math.isfinite(shift_ticks) and (self._last_gamma_log_ts is None or now - self._last_gamma_log_ts >= timedelta(minutes=1)):
+            LOGGER.info(
+                "AS risk skew: gamma=%.2e sigma_abs=%.2f shift@qmax=%.2f ticks",
+                self.gamma,
+                sigma_abs,
+                shift_ticks,
+            )
+            self._last_gamma_log_ts = now
         new_scale = float(row.get("spread_scale", self.spread_scale))
         self.spread_scale = new_scale
         self.quote_config.spread_scale = new_scale
-        params_section = self.config.setdefault("params", {})
         params_section.update(
             {
                 "gamma": self.gamma,

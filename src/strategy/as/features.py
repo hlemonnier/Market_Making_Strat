@@ -49,6 +49,7 @@ class FeatureExtractor:
         ofi_window_s: float = 0.5,
         depth_window_s: float = 300.0,
         velocity_window_s: float = 0.2,
+        variance_dt_floor_s: float = 0.05,
     ) -> None:
         self._half_life = max(half_life_s, 1e-3)
         self._sigma_floor = floor
@@ -57,6 +58,7 @@ class FeatureExtractor:
         self._ofi_window = max(ofi_window_s, 0.1)
         self._depth_window = max(depth_window_s, 1.0)
         self._velocity_window = max(velocity_window_s, 0.05)
+        self._variance_dt_floor = max(variance_dt_floor_s, 1e-6)
 
         self._last_mid_for_vol: float | None = None
         self._prev_mid_snapshot: float | None = None
@@ -105,7 +107,8 @@ class FeatureExtractor:
             log_ret = log(mid / prev_mid)
         except (ValueError, ZeroDivisionError):
             log_ret = 0.0
-        sqrt_dt = (dt if dt > 0 else 1e-6) ** 0.5
+        dt_eff = max(dt, self._variance_dt_floor)
+        sqrt_dt = dt_eff ** 0.5
         scaled = log_ret / sqrt_dt
         self._ewma_var = (1 - alpha) * self._ewma_var + alpha * scaled * scaled
 

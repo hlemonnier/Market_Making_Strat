@@ -16,7 +16,7 @@ if str(SRC_PATH) not in sys.path:
 
 import typer
 
-from accounting.reporting import SessionAccounting
+from accounting.reporting import MultiSessionAccounting
 from analytics import KPIAggregator
 from core.config import AppConfig, Settings, get_app_config
 from core.run import RunManager
@@ -190,17 +190,51 @@ def main(
 
             autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
 
-        accounting = SessionAccounting(mark_mode=rules.mark_mode)
+        accounting = MultiSessionAccounting(mark_mode=rules.mark_mode)
         bus.subscribe("market_data", accounting.on_market_data)
         bus.subscribe("fills", accounting.on_fill)
 
         async def _pnl_printer() -> None:
+            printed_once = False
             while True:
                 await asyncio.sleep(pnl_interval)
                 report = accounting.snapshot()
-                typer.echo(
-                    f"PnL={report.total_pnl:.2f} cash={report.cash:.2f} position={report.position:.4f} fees={report.fees_paid:.2f}"
+                total = report.total
+                summary = (
+                    f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
+                    f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   Fills:{report.fills_total}"
                 )
+                typer.echo(summary)
+                if report.per_symbol:
+                    if not printed_once:
+                        header = (
+                            f"{'Symbol':<12}"
+                            f"{'Pos':>12}"
+                            f"{'Mid':>12}"
+                            f"{'Cash':>14}"
+                            f"{'Fees':>10}"
+                            f"{'Unrl':>12}"
+                            f"{'Total':>12}"
+                            f"{'Fills':>8}"
+                        )
+                        typer.echo(header)
+                        typer.echo("-" * len(header))
+                        printed_once = True
+                    lines = []
+                    for row in report.per_symbol:
+                        mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
+                        lines.append(
+                            f"{row.symbol:<12}"
+                            f"{row.position:>12.4f}"
+                            f"{mid_str:>12}"
+                            f"{row.cash:>14.2f}"
+                            f"{row.fees_paid:>10.2f}"
+                            f"{row.unrealised_pnl:>12.2f}"
+                            f"{row.total_pnl:>12.2f}"
+                            f"{row.fills:>8}"
+                        )
+                    for line in lines:
+                        typer.echo(line)
 
         tasks: list[asyncio.Task[None]] = [
             asyncio.create_task(engine.run(), name="paper_engine"),
