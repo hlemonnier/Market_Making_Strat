@@ -17,8 +17,8 @@ paper:
       - IOC
       - FOK
   fees:
-    maker_bps: 1.0
-    taker_bps: 1.0
+    maker_bps: 0.2
+    taker_bps: 0.2
   mark_mode: bid_ask
   hours:
     enabled: true
