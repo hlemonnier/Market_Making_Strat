@@ -37,10 +37,10 @@ async def _debug_market_event(event: MarketDataEvent) -> None:
 @app.command()
 def main(
     symbols: list[str] = typer.Option(
-        ["BTCUSDT"],
+        ["BTCUSDC"],
         "--symbols",
         "-s",
-        help="Trading symbol(s), e.g. BTCUSDT",
+        help="Trading symbol(s), e.g. BTCUSDC",
         show_default=False,
     ),
     venue: str = typer.Option("binance_spot", help="Venue key from configs"),
@@ -52,7 +52,7 @@ def main(
 ) -> None:
     """Start the stream until cancelled."""
 
-    symbol_list = [symbol.upper() for symbol in (symbols or ["BTCUSDT"])]
+    symbol_list = [symbol.upper() for symbol in (symbols or ["BTCUSDC"])]
 
     if verbose:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

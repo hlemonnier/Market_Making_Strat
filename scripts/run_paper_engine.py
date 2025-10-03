@@ -25,7 +25,7 @@ app = typer.Typer(help="Run the paper engine with either L1 or L2 matching.")
 
 @app.command()
 def main(
-    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDT"),
+    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDC"),
     venue: str = typer.Option("binance_spot", help="Venue key from configs"),
     depth: str = typer.Option("auto", help="Engine type: auto, l1 or l2"),
     attach_stream: bool = typer.Option(

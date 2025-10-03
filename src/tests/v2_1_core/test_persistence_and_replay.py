@@ -19,7 +19,7 @@ def _reset_app_config(monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("SYMBOLS", raising=False)
     monkeypatch.setenv("DATABASE_URL", "postgresql://mm_user:change_me@localhost:5432/mm_sim")
-    monkeypatch.setenv("SYMBOLS", "BTCUSDT")
+    monkeypatch.setenv("SYMBOLS", "BTCUSDC")
     monkeypatch.setenv("DETERMINISTIC", "1")
     get_app_config.cache_clear()
     yield
@@ -27,13 +27,13 @@ def _reset_app_config(monkeypatch):
 
 
 def test_app_config_parsing(monkeypatch):
-    monkeypatch.setenv("SYMBOLS", "BTCUSDT,ethusdt")
+    monkeypatch.setenv("SYMBOLS", "BTCUSDC,ethUSDC")
     monkeypatch.setenv("REPLAY_SPEED", "2.5")
     monkeypatch.setenv("GLOBAL_SEED", "4242")
     monkeypatch.setenv("DETERMINISTIC", "true")
     get_app_config.cache_clear()
     cfg = get_app_config()
-    assert cfg.symbol_list == ["BTCUSDT", "ETHUSDT"]
+    assert cfg.symbol_list == ["BTCUSDC", "ETHUSDC"]
     assert cfg.deterministic is True
     assert cfg.replay_speed == pytest.approx(2.5)
     assert cfg.async_database_url.startswith("postgresql+asyncpg://")
@@ -41,7 +41,7 @@ def test_app_config_parsing(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_repository_filters_invalid_bbo(monkeypatch):
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     class DummyEngine:
         async def dispose(self):
             pass
@@ -61,8 +61,8 @@ async def test_repository_filters_invalid_bbo(monkeypatch):
     ts = datetime.now(timezone.utc)
     count = await repo.insert_bbo_batch(
         [
-            {"ts": ts, "symbol": "BTCUSDT", "bid": 100.0, "bid_sz": 1, "ask": 100.5, "ask_sz": 2},
-            {"ts": ts, "symbol": "BTCUSDT", "bid": 101.0, "bid_sz": 1, "ask": 100.5, "ask_sz": 2},  # invalid
+            {"ts": ts, "symbol": "BTCUSDC", "bid": 100.0, "bid_sz": 1, "ask": 100.5, "ask_sz": 2},
+            {"ts": ts, "symbol": "BTCUSDC", "bid": 101.0, "bid_sz": 1, "ask": 100.5, "ask_sz": 2},  # invalid
         ]
     )
     assert count == 1
@@ -100,7 +100,7 @@ class _StubRepo:
 
 @pytest.mark.asyncio
 async def test_replayer_emits_topics_in_order(monkeypatch):
-    symbol = "BTCUSDT"
+    symbol = "BTCUSDC"
     start_ts = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
     snapshot = {
         "ts_snapshot": start_ts,
@@ -150,7 +150,7 @@ async def test_replayer_emits_topics_in_order(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_replay_determinism(monkeypatch):
-    symbol = "BTCUSDT"
+    symbol = "BTCUSDC"
     base_ts = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
 
     monkeypatch.setenv("DETERMINISTIC", "1")

@@ -10,7 +10,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 
 def _load_snapshots():
-    with (FIXTURES / "btcusdt_depth_snapshot.json").open("r", encoding="utf-8") as fh:
+    with (FIXTURES / "btcUSDC_depth_snapshot.json").open("r", encoding="utf-8") as fh:
         payload = json.load(fh)
     return payload["snapshots"]
 
@@ -42,10 +42,10 @@ def _assert_book_invariants(book: OrderBook) -> None:
 
 def test_bootstrap_and_resync_sequence():
     snapshots = _load_snapshots()
-    diffs = _load_diffs("btcusdt_depth_diffs.jsonl")
-    gap_diffs = _load_diffs("btcusdt_depth_diffs_with_gap.jsonl")
+    diffs = _load_diffs("btcUSDC_depth_diffs.jsonl")
+    gap_diffs = _load_diffs("btcUSDC_depth_diffs_with_gap.jsonl")
 
-    book = OrderBook(symbol="BTCUSDT")
+    book = OrderBook(symbol="BTCUSDC")
     first = snapshots[0]
     book.apply_snapshot(
         bids=[(float(price), float(qty)) for price, qty in first["bids"]],
@@ -108,7 +108,7 @@ def test_bootstrap_and_resync_sequence():
 
     _assert_book_invariants(book)
 
-    fresh = OrderBook(symbol="BTCUSDT")
+    fresh = OrderBook(symbol="BTCUSDC")
     fresh.apply_snapshot(
         bids=[(float(price), float(qty)) for price, qty in resnapshot["bids"]],
         asks=[(float(price), float(qty)) for price, qty in resnapshot["asks"]],

@@ -1,4 +1,4 @@
-symbol: BTCUSDT
+symbol: BTCUSDC
 refresh_ms: 400
 quote:
   ttl_ms: 5000
@@ -13,7 +13,7 @@ risk:
   qmax: 0.1
   kill_switch:
     max_drawdown_usd: 500
-    max_sigma_p99: 0.02
+    max_sigma_p99: 2
     max_cancels_per_min: 600
 micro:
   use_ofi_skew: false
@@ -61,7 +61,7 @@ v15:
   killswitch:
     maker_share_min_pct: 60
     dd_usd: -500
-    sigma_p99: 0.02
+    sigma_p99: 0.05
     cancels_per_min_max: 800
     tox_bps_500ms: -1.5
     cooldown_s: 90

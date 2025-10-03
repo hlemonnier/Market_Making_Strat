@@ -45,6 +45,6 @@ def test_risk_manager_quantises_and_validates_notional():
 
 
 def test_tif_configuration_matches_paper_rules():
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
-    rules = PaperRules.from_settings(settings, symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
+    rules = PaperRules.from_settings(settings, symbol="BTCUSDC")
     assert {"DAY", "IOC", "FOK"} == rules.tif_allowed

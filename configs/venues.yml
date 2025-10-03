@@ -16,4 +16,4 @@ venues:
         enabled: true
         limit: 5000
     symbol_map:
-      BTCUSDT: btcusdt
+      BTCUSDC: btcUSDC

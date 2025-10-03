@@ -51,7 +51,7 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 1. Copy `.env.example` to `.env` and update your credentials and database connection string if required.
 2. Review `configs/` (especially `paper.yml`) to tune fees, stop conventions, or ingestion toggles.
 3. Install dependencies: `pip install -e .[dev]`.
-4. Launch the end-to-end paper stack: `python -m scripts.run_mm_as --symbol BTCUSDT`.
+4. Launch the end-to-end paper stack: `python -m scripts.run_mm_as --symbol BTCUSDC`.
 5. Observe periodic PnL prints and adapt the strategy parameters under `configs/strategy.yml` or the controller.
 
 ## Repository Layout

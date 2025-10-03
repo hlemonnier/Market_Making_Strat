@@ -33,7 +33,7 @@ def _make_manager() -> InventoryManager:
 def _fill(liquidity: str, *, ts: datetime) -> Fill:
     return Fill(
         order_id="order",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance",
         side=OrderSide.BUY,
         price=100.0,

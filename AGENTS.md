@@ -9,7 +9,7 @@ Runtime packages live in `src/`, split by concern: `core/` shared utilities, `si
 - `make fmt`: format code with Black and isort.
 - `make lint`: run Ruff and mypy checks wired in the Makefile.
 - `make test`: execute the pytest suite with strict markers and coverage settings.
-- `python -m scripts.run_mm_as --symbol BTCUSDT`: run the end-to-end Avellaneda–Stoikov loop (assumes ingest + paper engine).
+- `python -m scripts.run_mm_as --symbol BTCUSDC`: run the end-to-end Avellaneda–Stoikov loop (assumes ingest + paper engine).
 
 ## Coding Style & Naming Conventions
 - Target Python 3.11; keep imports absolute from `src` to avoid path hacks.

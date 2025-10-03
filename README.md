@@ -14,9 +14,9 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 1. Copy `.env.example` to `.env` and update your credentials and database connection string if required.
 2. Review `configs/` (especially `paper.yml`) to tune fees, stop conventions, or ingestion toggles.
 3. Install dependencies: `pip install -e .[dev]`.
-4. Stream live depth+BBO/trades: `python -m scripts.run_ingest_binance_ws --symbols BTCUSDT --verbose` (add more symbols with repeated `--symbols`). The process persists snapshots, diffs, BBO, and aggTrades into Postgres (`md_*` tables).
-5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDT --attach-stream` or run it separately without `--attach-stream` if you keep the feed in another process.
-6. Optional – run the AS loop on top: `python -m scripts.run_mm_as --symbol BTCUSDT`. Orders and fills produced by the paper engine are now stored in `mm.orders`/`mm.fills`, and any completed auto-calibration writes the latest parameters to `mm.mm_params`.
+4. Stream live depth+BBO/trades: `python -m scripts.run_ingest_binance_ws --symbols BTCUSDC --verbose` (add more symbols with repeated `--symbols`). The process persists snapshots, diffs, BBO, and aggTrades into Postgres (`md_*` tables).
+5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDC --attach-stream` or run it separately without `--attach-stream` if you keep the feed in another process.
+6. Optional – run the AS loop on top: `python -m scripts.run_mm_as --symbol BTCUSDC`. Orders and fills produced by the paper engine are now stored in `mm.orders`/`mm.fills`, and any completed auto-calibration writes the latest parameters to `mm.mm_params`.
 7. Observe periodic PnL prints and adapt the strategy parameters under `configs/strategy.yml` or the controller.
 
 ## Repository Layout

@@ -76,7 +76,7 @@ async def test_replace_score_thresholds_respects_theta_and_counts_saves() -> Non
     bus = DummyBus()
     exposures = DummyExposures()
     inventory = DummyInventory()
-    order_manager = OrderManager(venue="binance_spot", symbol="BTCUSDT", allowed_tifs={"DAY"})
+    order_manager = OrderManager(venue="binance_spot", symbol="BTCUSDC", allowed_tifs={"DAY"})
     replace_cfg = ReplaceConfig.from_mapping(
         {
             "w": {"drift": 0.25, "ofi": 0.25, "vol": 0.2, "spread_gap": 0.2, "ttl": 0.1},

@@ -9,8 +9,8 @@ def _load_config() -> dict:
     from core.config import Settings
     from simulator.rules import PaperRules
 
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
-    rules = PaperRules.from_settings(settings, symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
+    rules = PaperRules.from_settings(settings, symbol="BTCUSDC")
     return dict(rules.hazard)
 
 
@@ -18,7 +18,7 @@ def _make_queue(dt_seconds: float = 0.05) -> HazardQueueModel:
     cfg = _load_config()
     cfg["rng_seed"] = 2025
     return HazardQueueModel(
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         tick_size=0.01,
         lot_size=0.0001,
         dt_seconds=dt_seconds,
@@ -27,7 +27,7 @@ def _make_queue(dt_seconds: float = 0.05) -> HazardQueueModel:
 
 
 def _make_book() -> OrderBook:
-    book = OrderBook(symbol="BTCUSDT")
+    book = OrderBook(symbol="BTCUSDC")
     book.apply_snapshot(
         bids=[(99.9, 2.0), (99.8, 3.0)],
         asks=[(100.1, 1.5), (100.2, 2.5)],
@@ -79,7 +79,7 @@ def test_rng_seed_reproducibility():
     order_a = Order(
         order_id="haz-a",
         client_id="haz-a",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,
@@ -90,7 +90,7 @@ def test_rng_seed_reproducibility():
     order_b = Order(
         order_id="haz-b",
         client_id="haz-b",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,

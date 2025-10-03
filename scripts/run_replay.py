@@ -27,7 +27,7 @@ async def _noop_consumer(event: MarketDataEvent) -> None:  # pragma: no cover - 
 
 @app.command()
 def main(
-    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDT"),
+    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDC"),
     venue: str = typer.Option("binance_spot", help="Venue key from configs"),
     quiet: bool = typer.Option(False, "--quiet", help="Suppress market_data console output"),
 ) -> None:

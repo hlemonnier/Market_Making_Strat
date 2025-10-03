@@ -13,7 +13,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = PROJECT_ROOT / "configs"
-_DEFAULT_SYMBOL = "BTCUSDT"
+_DEFAULT_SYMBOL = "BTCUSDC"
 
 @lru_cache(maxsize=32)
 def load_config(name: str) -> dict[str, Any]:

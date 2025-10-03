@@ -15,7 +15,7 @@ KillSwitchV15Config = importlib.import_module("strategy.as.config_v15").KillSwit
 def _make_fill(side: OrderSide, quantity: float, price: float = 100.0) -> Fill:
     return Fill(
         order_id="test-order",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=side,
         price=price,

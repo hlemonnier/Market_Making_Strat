@@ -49,7 +49,7 @@ class _FakeRepo:
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://mm_user:change_me@localhost:5432/mm_sim")
-    monkeypatch.setenv("SYMBOLS", "BTCUSDT")
+    monkeypatch.setenv("SYMBOLS", "BTCUSDC")
     get_app_config.cache_clear()
     yield
     get_app_config.cache_clear()
@@ -58,14 +58,14 @@ def _env(monkeypatch):
 def _build_synthetic_repo(start: datetime) -> _FakeRepo:
     snapshot = {
         "ts_snapshot": start,
-        "symbol": "BTCUSDT",
+        "symbol": "BTCUSDC",
         "last_update_id": 500,
         "bids": [["100.0", "1.0"], ["99.9", "2.0"]],
         "asks": [["100.1", "1.5"], ["100.2", "3.0"]],
     }
     diff1 = {
         "ts": start + timedelta(milliseconds=500),
-        "symbol": "BTCUSDT",
+        "symbol": "BTCUSDC",
         "u_from": 501,
         "u_to": 502,
         "bids": [["100.0", "0.4"]],
@@ -73,7 +73,7 @@ def _build_synthetic_repo(start: datetime) -> _FakeRepo:
     }
     diff2 = {
         "ts": start + timedelta(seconds=1),
-        "symbol": "BTCUSDT",
+        "symbol": "BTCUSDC",
         "u_from": 503,
         "u_to": 504,
         "bids": [["100.0", "0.2"]],
@@ -81,7 +81,7 @@ def _build_synthetic_repo(start: datetime) -> _FakeRepo:
     }
     trade1 = {
         "ts": start + timedelta(milliseconds=500),
-        "symbol": "BTCUSDT",
+        "symbol": "BTCUSDC",
         "px": "100.0",
         "sz": "0.5",
         "aggressor": "S",
@@ -89,7 +89,7 @@ def _build_synthetic_repo(start: datetime) -> _FakeRepo:
     }
     trade2 = {
         "ts": start + timedelta(seconds=1),
-        "symbol": "BTCUSDT",
+        "symbol": "BTCUSDC",
         "px": "100.0",
         "sz": "0.3",
         "aggressor": "S",
@@ -102,7 +102,7 @@ def _build_synthetic_repo(start: datetime) -> _FakeRepo:
 async def test_dataset_builder_creates_samples(monkeypatch):
     start = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
     repo = _build_synthetic_repo(start)
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     builder = HazardDatasetBuilder(
         settings=settings,
         repo=repo,  # type: ignore[arg-type]
@@ -111,7 +111,7 @@ async def test_dataset_builder_creates_samples(monkeypatch):
         size_profiles={"small": 0.2},
         horizons=(1.0, 2.0),
     )
-    dataset = await builder.build("BTCUSDT", start=start, end=start + timedelta(seconds=2))
+    dataset = await builder.build("BTCUSDC", start=start, end=start + timedelta(seconds=2))
     assert len(dataset.samples) > 0
     sample = dataset.samples[0]
     assert sample.side is OrderSide.BUY
@@ -125,7 +125,7 @@ async def test_dataset_builder_creates_samples(monkeypatch):
 async def test_hazard_fit_and_eval_deterministic():
     start = datetime(2025, 1, 1, 0, 0, tzinfo=timezone.utc)
     repo = _build_synthetic_repo(start)
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     builder = HazardDatasetBuilder(
         settings=settings,
         repo=repo,  # type: ignore[arg-type]
@@ -135,7 +135,7 @@ async def test_hazard_fit_and_eval_deterministic():
         horizons=(1.0, 2.0),
     )
 
-    dataset = await builder.build("BTCUSDT", start=start, end=start + timedelta(seconds=2))
+    dataset = await builder.build("BTCUSDC", start=start, end=start + timedelta(seconds=2))
 
     fitter = HazardFitter(rho_min=1e-6, rho_max=1000.0)
     fit1 = fitter.fit(dataset)
@@ -170,7 +170,7 @@ def test_cli_invokes_pipeline(monkeypatch):
         run_hazard_offline.app,
         [
             "--symbol",
-            "BTCUSDT",
+            "BTCUSDC",
             "--mode",
             "fit",
             "--from",
@@ -183,4 +183,4 @@ def test_cli_invokes_pipeline(monkeypatch):
     )
     assert result.exit_code == 0
     assert called["mode"] == "fit"
-    assert called["symbol"] == "BTCUSDT"
+    assert called["symbol"] == "BTCUSDC"

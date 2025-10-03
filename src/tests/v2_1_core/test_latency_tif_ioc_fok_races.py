@@ -10,10 +10,10 @@ from simulator.rules import PaperRules
 
 
 def _engine_with_book() -> tuple[L2Engine, list]:
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     bus: EventBus = EventBus()
-    rules = PaperRules.from_settings(settings, symbol="BTCUSDT")
-    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDT")
+    rules = PaperRules.from_settings(settings, symbol="BTCUSDC")
+    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDC")
     engine.book.apply_snapshot(
         bids=[(99.9, 2.0), (99.8, 3.0)],
         asks=[(100.1, 1.0), (100.2, 1.0)],
@@ -46,7 +46,7 @@ async def test_latency_hook_invoked(monkeypatch: pytest.MonkeyPatch) -> None:
     order = Order(
         order_id="lat-1",
         client_id="lat-1",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,
@@ -70,7 +70,7 @@ async def test_ioc_partial_fill_cancels_rest(monkeypatch: pytest.MonkeyPatch) ->
     order = Order(
         order_id="ioc-1",
         client_id="ioc-1",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,
@@ -98,7 +98,7 @@ async def test_fok_requires_full_fill(monkeypatch: pytest.MonkeyPatch) -> None:
     order = Order(
         order_id="fok-1",
         client_id="fok-1",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,

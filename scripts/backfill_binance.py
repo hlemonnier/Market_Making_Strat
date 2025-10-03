@@ -15,7 +15,7 @@ app = typer.Typer(help="Backfill historical market data from Binance REST APIs."
 
 @app.command()
 def main(
-    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDT"),
+    symbol: str = typer.Option(..., help="Trading symbol, e.g. BTCUSDC"),
     venue: str = typer.Option("binance_spot", help="Venue name as defined in configs"),
     start: datetime = typer.Option(None, help="Start datetime ISO8601"),
     end: datetime = typer.Option(None, help="End datetime ISO8601"),

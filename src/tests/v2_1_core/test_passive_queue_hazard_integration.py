@@ -11,10 +11,10 @@ from simulator.rules import PaperRules
 
 
 def _make_engine(bids, asks) -> tuple[L2Engine, list[Fill]]:
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     bus: EventBus = EventBus()
-    rules = PaperRules.from_settings(settings, symbol="BTCUSDT")
-    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDT")
+    rules = PaperRules.from_settings(settings, symbol="BTCUSDC")
+    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDC")
     engine.book.apply_snapshot(bids=bids, asks=asks, last_update_id=1)
     engine._depth_ready.set()
 
@@ -40,7 +40,7 @@ async def test_hazard_generates_partial_fill_and_tracks_residual(monkeypatch: py
     order = Order(
         order_id="hazard-passive",
         client_id="hazard-passive",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.LIMIT,
@@ -83,7 +83,7 @@ async def test_hazard_rates_slow_down_when_spread_widens(monkeypatch: pytest.Mon
     order_a = Order(
         order_id="tight",
         client_id="tight",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.SELL,
         type=OrderType.LIMIT,
@@ -94,7 +94,7 @@ async def test_hazard_rates_slow_down_when_spread_widens(monkeypatch: pytest.Mon
     order_b = Order(
         order_id="wide",
         client_id="wide",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.SELL,
         type=OrderType.LIMIT,

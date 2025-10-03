@@ -10,10 +10,10 @@ from simulator.rules import PaperRules
 
 
 def _make_engine() -> tuple[L2Engine, list, list]:
-    settings = Settings.load("binance_spot", symbol="BTCUSDT")
+    settings = Settings.load("binance_spot", symbol="BTCUSDC")
     bus: EventBus = EventBus()
-    rules = PaperRules.from_settings(settings, symbol="BTCUSDT")
-    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDT")
+    rules = PaperRules.from_settings(settings, symbol="BTCUSDC")
+    engine = L2Engine(settings=settings, bus=bus, rules=rules, symbol="BTCUSDC")
     engine.book.apply_snapshot(
         bids=[(99.9, 4.0), (99.8, 3.0)],
         asks=[(100.1, 2.0), (100.2, 1.0), (100.3, 4.0)],
@@ -40,7 +40,7 @@ async def test_market_buy_walks_book_with_vwap():
     order = Order(
         order_id="mkt-1",
         client_id="mkt-1",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.MARKET,
@@ -66,7 +66,7 @@ async def test_limit_passive_accumulates_partials_with_maker_liquidity():
     order = Order(
         order_id="lim-1",
         client_id="lim-1",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.SELL,
         type=OrderType.LIMIT,
@@ -92,7 +92,7 @@ async def test_limit_marketable_trades_as_taker():
     order = Order(
         order_id="lim-mkt",
         client_id="lim-mkt",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.SELL,
         type=OrderType.LIMIT,
@@ -114,7 +114,7 @@ async def test_stop_orders_trigger_and_execute(monkeypatch):
     stop_market = Order(
         order_id="stop-mkt",
         client_id="stop-mkt",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.BUY,
         type=OrderType.MARKET,
@@ -129,7 +129,7 @@ async def test_stop_orders_trigger_and_execute(monkeypatch):
     stop_limit = Order(
         order_id="stop-lim",
         client_id="stop-lim",
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         side=OrderSide.SELL,
         type=OrderType.LIMIT,
@@ -143,7 +143,7 @@ async def test_stop_orders_trigger_and_execute(monkeypatch):
 
     update_event = MarketDataEvent(
         type=EventType.DEPTH_UPDATE,
-        symbol="BTCUSDT",
+        symbol="BTCUSDC",
         venue="binance_spot",
         ts_event=datetime.now(tz=timezone.utc),
         ts_ingest=datetime.now(tz=timezone.utc),

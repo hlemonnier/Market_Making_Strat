@@ -2,7 +2,7 @@ from simulator.book import OrderBook
 
 
 def test_insert_update_delete_levels_preserve_bbo():
-    book = OrderBook(symbol="BTCUSDT")
+    book = OrderBook(symbol="BTCUSDC")
     book.apply_snapshot(
         bids=[(100.0, 1.0), (99.9, 2.0), (99.8, 3.0)],
         asks=[(100.1, 1.5), (100.2, 2.5), (100.3, 3.5)],
