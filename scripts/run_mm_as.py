@@ -249,10 +249,13 @@ def main(
             def render() -> list[str]:
                 snapshot = accounting.snapshot()
                 total = snapshot.total
+                total_bps = "-" if total.bps is None else f"{total.bps:+.2f}"
+                total_bps_net = "-" if total.bps_net is None else f"{total.bps_net:+.2f}"
                 rows: list[str] = [
                     (
                         f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
-                        f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   Fills:{snapshot.fills_total}"
+                        f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   "
+                        f"Fills:{snapshot.fills_total}   Bps:{total_bps}   BpsNet:{total_bps_net}"
                     )
                 ]
                 if snapshot.per_symbol:
@@ -264,9 +267,11 @@ def main(
                         "Fees",
                         "Unrl",
                         "Total",
+                        "Bps",
+                        "BpsNet",
                         "Fills",
                     ]
-                    widths = [12, 12, 12, 14, 10, 12, 12, 8]
+                    widths = [12, 12, 12, 14, 10, 12, 12, 10, 10, 8]
                     top_border = "┌" + "┬".join("─" * w for w in widths) + "┐"
                     header_line = "│" + "│".join(
                         f"{headers[i]:^{widths[i]}}" for i in range(len(headers))
@@ -286,7 +291,17 @@ def main(
                             f"{row.fees_paid:>{widths[4]}.2f}",
                             f"{row.unrealised_pnl:+{widths[5]}.2f}",
                             f"{row.total_pnl:+{widths[6]}.2f}",
-                            f"{row.fills:>{widths[7]}}",
+                            (
+                                f"{row.bps:+{widths[7]}.2f}"
+                                if row.bps is not None
+                                else f"{'-':>{widths[7]}}"
+                            ),
+                            (
+                                f"{row.bps_net:+{widths[8]}.2f}"
+                                if row.bps_net is not None
+                                else f"{'-':>{widths[8]}}"
+                            ),
+                            f"{row.fills:>{widths[9]}}",
                         ]
                         rows.append("│" + "│".join(cols) + "│")
                     rows.append(bottom_border)
@@ -296,8 +311,9 @@ def main(
 
             prev_lines = 0
             prev_width = 0
-            SAVE_POS = "\033[s"
-            RESTORE_POS = "\033[u"
+            SAVE_POS = "\0337"
+            RESTORE_POS = "\0338"
+            CLEAR_TO_END = "\033[J"
 
             def emit(lines: list[str], *, first: bool) -> tuple[int, int]:
                 nonlocal prev_lines, prev_width
@@ -309,19 +325,15 @@ def main(
                     sys.stdout.write(SAVE_POS)
                 else:
                     sys.stdout.write(RESTORE_POS)
-                    sys.stdout.write(SAVE_POS)
+                    sys.stdout.write(CLEAR_TO_END)
 
                 for line in lines:
                     sys.stdout.write(line.ljust(width) + "\n")
 
-                extra_lines = prev_lines - len(lines)
-                if extra_lines > 0:
-                    blank = " " * width + "\n"
-                    for _ in range(extra_lines):
-                        sys.stdout.write(blank)
-
                 sys.stdout.flush()
-                return len(lines), width
+                prev_lines = len(lines)
+                prev_width = width
+                return prev_lines, prev_width
 
             initial_lines = render()
             prev_lines, prev_width = emit(initial_lines, first=True)

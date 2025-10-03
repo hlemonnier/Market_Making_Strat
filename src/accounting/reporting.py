@@ -2,12 +2,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from functools import cached_property
+from typing import Dict, Optional, Tuple
 
 from core.types import EventType, Fill, MarketDataEvent
 
 from accounting.ledger import Ledger
 from accounting.pnl import conservative_mark, mid_mark
+
+
+def _compute_bps(total_pnl: float, fees_paid: float, notional_traded: float) -> Tuple[Optional[float], Optional[float]]:
+    if notional_traded <= 0.0:
+        return None, None
+    gross_pnl = total_pnl + fees_paid
+    bps_gross = gross_pnl / notional_traded * 10_000
+    bps_net = total_pnl / notional_traded * 10_000
+    return bps_gross, bps_net
 
 
 @dataclass
@@ -17,6 +27,19 @@ class SessionReport:
     fees_paid: float
     unrealised_pnl: float
     total_pnl: float
+    notional_traded: float
+
+    @cached_property
+    def _bps_pair(self) -> Tuple[Optional[float], Optional[float]]:
+        return _compute_bps(self.total_pnl, self.fees_paid, self.notional_traded)
+
+    @property
+    def bps(self) -> Optional[float]:
+        return self._bps_pair[0]
+
+    @property
+    def bps_net(self) -> Optional[float]:
+        return self._bps_pair[1]
 
 
 @dataclass
@@ -73,6 +96,7 @@ class SessionAccounting:
             fees_paid=self.ledger.fees_paid,
             unrealised_pnl=unrealised,
             total_pnl=total,
+            notional_traded=self.ledger.notional_traded,
         )
 
 
@@ -140,6 +164,7 @@ class MultiSessionAccounting:
         agg_unreal = 0.0
         agg_total = 0.0
         agg_fills = 0
+        agg_notional = 0.0
         for symbol, store in sorted(self._symbols.items()):
             unrealised, total = self._mark(store)
             agg_cash += store.ledger.cash
@@ -148,6 +173,8 @@ class MultiSessionAccounting:
             agg_unreal += unrealised
             agg_total += total
             agg_fills += store.fills
+            notional_traded = store.ledger.notional_traded
+            agg_notional += notional_traded
             reports.append(
                 SymbolSessionReport(
                     symbol=symbol,
@@ -156,6 +183,7 @@ class MultiSessionAccounting:
                     fees_paid=store.ledger.fees_paid,
                     unrealised_pnl=unrealised,
                     total_pnl=total,
+                    notional_traded=notional_traded,
                     fills=store.fills,
                     last_mid=store.last_mid,
                 )
@@ -167,6 +195,7 @@ class MultiSessionAccounting:
             fees_paid=agg_fees,
             unrealised_pnl=agg_unreal,
             total_pnl=agg_total,
+            notional_traded=agg_notional,
         )
         return MultiSessionReport(total=total_report, per_symbol=reports, fills_total=agg_fills)
 
