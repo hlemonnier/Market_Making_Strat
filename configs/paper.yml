@@ -19,6 +19,7 @@ paper:
   fees:
     maker_bps: 0.2
     taker_bps: 0.2
+    maker_probability: 0.6
   mark_mode: bid_ask
   hours:
     enabled: true

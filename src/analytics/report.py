@@ -136,9 +136,11 @@ def render_html_report(
       <div class=\"card\">
         <h2>PnL</h2>
         <table>
-          <tr><th>Net</th><td>{round(pnl_section.get('pnl_net') or 0, 4)}</td></tr>
+          <tr><th>Net (mid)</th><td>{round(pnl_section.get('pnl_net_mid') or 0, 4)}</td></tr>
+          <tr><th>Net (bid/ask)</th><td>{round(pnl_section.get('pnl_net_bidask') or 0, 4)}</td></tr>
           <tr><th>Realized</th><td>{round(pnl_section.get('pnl_realized') or 0, 4)}</td></tr>
-          <tr><th>Unrealized</th><td>{round(pnl_section.get('pnl_unrealized_marked') or 0, 4)}</td></tr>
+          <tr><th>Unrealized (mid)</th><td>{round(pnl_section.get('pnl_unrealized_mid') or 0, 4)}</td></tr>
+          <tr><th>Unrealized (bid/ask)</th><td>{round(pnl_section.get('pnl_unrealized_bidask') or 0, 4)}</td></tr>
           <tr><th>Fees</th><td>{round(pnl_section.get('fees_total') or 0, 4)}</td></tr>
           <tr><th>Drawdown max</th><td>{round(pnl_section.get('drawdown_max') or 0, 4)}</td></tr>
         </table>

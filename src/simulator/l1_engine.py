@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from core.config import Settings
 from core.eventbus import EventBus
 from core.types import CancelRequest, EventType, Fill, MarketDataEvent, Order, OrderSide, OrderStatus, OrderType
-from oms.fees import taker_fee
+from oms.fees import maker_fee, taker_fee
 from simulator.book import OrderBook
 from simulator.rules import PaperRules
 
@@ -74,7 +75,7 @@ class L1Engine:
     async def _match_resting_orders(self, event: MarketDataEvent) -> None:
         for order_id in list(self._resting_orders.keys()):
             order = self._resting_orders[order_id]
-            if await self._try_fill(order, event=event):
+            if await self._try_fill(order, event=event, resting=True):
                 self._resting_orders.pop(order_id, None)
 
     async def _maybe_trigger_stops(self, event: MarketDataEvent) -> None:
@@ -107,7 +108,13 @@ class L1Engine:
             self._resting_orders[order.order_id] = order
             await self.bus.publish("order_updates", order)
 
-    async def _try_fill(self, order: Order, *, event: MarketDataEvent | None = None) -> bool:
+    async def _try_fill(
+        self,
+        order: Order,
+        *,
+        event: MarketDataEvent | None = None,
+        resting: bool = False,
+    ) -> bool:
         best_bid = self.book.best_bid()
         best_ask = self.book.best_ask()
         now = event.ts_event if event else datetime.now(tz=timezone.utc)
@@ -134,7 +141,13 @@ class L1Engine:
         if latency:
             await asyncio.sleep(latency / 1000)
 
-        fee = taker_fee(fill_price * fill_qty, self.rules.taker_fee_bps)
+        notional = abs(fill_price * fill_qty)
+        liquidity = "taker"
+        fee = taker_fee(notional, self.rules.taker_fee_bps)
+        if resting and self.rules.maker_fill_ratio > 0.0:
+            if random.random() < self.rules.maker_fill_ratio:
+                liquidity = "maker"
+                fee = maker_fee(notional, self.rules.maker_fee_bps)
         fill = Fill(
             order_id=order.order_id,
             symbol=order.symbol,
@@ -143,7 +156,7 @@ class L1Engine:
             price=fill_price,
             quantity=fill_qty,
             fee=fee,
-            liquidity="taker",
+            liquidity=liquidity,
             ts_event=now,
             ts_ingest=datetime.now(tz=timezone.utc),
             source="paper_l1",

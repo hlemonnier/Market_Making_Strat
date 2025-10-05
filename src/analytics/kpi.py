@@ -437,32 +437,46 @@ class KPIAggregator:
             inventory_path.append(inventory)
 
         bid, ask = _last_bbo(bbo_rows)
-        last_price = None
-        if inventory >= 0 and bid is not None:
-            last_price = bid
-        elif inventory < 0 and ask is not None:
-            last_price = ask
-        elif bid is not None and ask is not None:
-            last_price = (bid + ask) / 2.0
+        mid_price = None
+        if bid is not None and ask is not None:
+            mid_price = (bid + ask) / 2.0
+        elif bid is not None:
+            mid_price = bid
+        elif ask is not None:
+            mid_price = ask
+
+        bid_mark = bid if bid is not None else mid_price
+        ask_mark = ask if ask is not None else mid_price
 
         pnl_realized = cash
-        pnl_unrealized = inventory * last_price if last_price is not None else 0.0
-        pnl_net = pnl_realized + pnl_unrealized
+        pnl_unrealized_mid = inventory * mid_price if mid_price is not None else 0.0
+        pnl_unrealized_bidask = 0.0
+        if inventory >= 0 and bid_mark is not None:
+            pnl_unrealized_bidask = inventory * bid_mark
+        elif inventory < 0 and ask_mark is not None:
+            pnl_unrealized_bidask = inventory * ask_mark
+
+        pnl_net_mid = pnl_realized + pnl_unrealized_mid
+        pnl_net_bidask = pnl_realized + pnl_unrealized_bidask
 
         inventory_mean = _safe_mean(inventory_path)
         inventory_stdev = _safe_stdev(inventory_path)
         inventory_max_abs = max((abs(value) for value in inventory_path), default=0.0)
         breaches = sum(1 for value in inventory_path if abs(value) > self.qmax)
 
-        sharpe_like = pnl_net / math.sqrt(self._duration_s) if self._duration_s > 0 else None
+        sharpe_like = pnl_net_mid / math.sqrt(self._duration_s) if self._duration_s > 0 else None
 
         return {
             "pnl_realized": pnl_realized,
-            "pnl_unrealized_marked": pnl_unrealized,
+            "pnl_unrealized_mid": pnl_unrealized_mid,
+            "pnl_unrealized_bidask": pnl_unrealized_bidask,
+            "pnl_unrealized_marked": pnl_unrealized_mid,
             "fees_total": fees_total,
             "fees_maker": maker_fees,
             "fees_taker": taker_fees,
-            "pnl_net": pnl_net,
+            "pnl_net_mid": pnl_net_mid,
+            "pnl_net_bidask": pnl_net_bidask,
+            "pnl_net": pnl_net_mid,
             "drawdown_max": drawdown,
             "sharpe_like": sharpe_like,
             "inventory_mean": inventory_mean,
@@ -616,9 +630,9 @@ class KPIAggregator:
         )
         lines.append(
             "PnL(net) {net:+.2f}   Real:{real:+.2f}  Unrl:{unrl:+.2f}  Fees:{fees:.2f}   DDmax:{dd:.2f}".format(
-                net=pnl.get("pnl_net", 0.0),
+                net=pnl.get("pnl_net_mid", pnl.get("pnl_net", 0.0)),
                 real=pnl.get("pnl_realized", 0.0),
-                unrl=pnl.get("pnl_unrealized_marked", 0.0),
+                unrl=pnl.get("pnl_unrealized_mid", pnl.get("pnl_unrealized_marked", 0.0)),
                 fees=pnl.get("fees_total", 0.0),
                 dd=pnl.get("drawdown_max", 0.0),
             )

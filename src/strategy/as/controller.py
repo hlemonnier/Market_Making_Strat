@@ -79,6 +79,7 @@ class AvellanedaStoikovV1:
         vol_cfg = config.get("vol", {})
         hazard_cfg = config.get("hazard", {})
         det_cfg = config.get("deterministic", {})
+        fees_cfg = config.get("fees", {})
 
         self.tick_size = float(self.settings.symbol_meta.get("tick_size", 0.01))
         self.lot_size = float(self.settings.symbol_meta.get("lot_size", 0.0001))
@@ -103,6 +104,15 @@ class AvellanedaStoikovV1:
         self.spread_scale = float(quote_cfg.get("spread_scale", 1.0))
         self.quote_config.spread_scale = self.spread_scale
         self.inventory_size_kappa = float(quote_cfg.get("inventory_size_kappa", 0.75))
+
+        taker_fee_cfg = fees_cfg.get("taker_bps")
+        maker_fee_cfg = fees_cfg.get("maker_bps")
+        self.taker_fee_bps = float(taker_fee_cfg if taker_fee_cfg is not None else self.rules.taker_fee_bps)
+        self.maker_fee_bps = float(maker_fee_cfg if maker_fee_cfg is not None else self.rules.maker_fee_bps)
+        safety_edge_bps = float(fees_cfg.get("edge_bps", fees_cfg.get("safety_bps", 0.0)) or 0.0)
+        explicit_floor_bps = float(fees_cfg.get("min_total_bps", 0.0) or 0.0)
+        round_trip_bps = 2.0 * (self.taker_fee_bps if self.taker_fee_bps > 0.0 else self.maker_fee_bps)
+        self._min_total_spread_bps = max(explicit_floor_bps, round_trip_bps + safety_edge_bps, 0.0)
 
         kill_cfg = risk_cfg.get("kill_switch", {})
         kill_switch = KillSwitchConfig(
@@ -225,6 +235,7 @@ class AvellanedaStoikovV1:
             tau=tau_effective,
             config=self.quote_config,
         )
+        half_spread = self._apply_fee_floor(half_spread=half_spread, mid=mid)
 
         sizes, size_meta = self._compute_sizes(snapshot)
         latency_offsets = self._latency_offsets(snapshot)
@@ -256,6 +267,19 @@ class AvellanedaStoikovV1:
 
         await self.router.process(quotes=filtered, now=now, mid=mid, snapshot=snapshot)
         self._evaluate_pending_toxicity(now=now)
+
+    def _apply_fee_floor(self, *, half_spread: float, mid: float) -> float:
+        """Ensure the quoted half-spread covers round-trip fees."""
+
+        if mid is None or mid <= 0.0:
+            return half_spread
+        min_total_bps = max(self._min_total_spread_bps, 0.0)
+        if min_total_bps <= 0.0:
+            return half_spread
+        required_total_px = (min_total_bps / 10_000.0) * mid
+        min_half_px = self.quote_config.min_spread_ticks * self.quote_config.tick_size
+        required_half = max(required_total_px / 2.0, min_half_px)
+        return half_spread if half_spread >= required_half else required_half
 
     def _compute_sizes(self, snapshot: 'FeatureSnapshot') -> tuple[dict[OrderSide, float], dict[OrderSide, dict[str, float]]]:
         inventory = self.inventory_mgr.inventory

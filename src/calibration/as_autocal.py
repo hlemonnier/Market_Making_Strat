@@ -79,12 +79,15 @@ class ASAutoCalibrator:
         risk_cfg = strategy_config.get("risk", {})
         vol_cfg = strategy_config.get("vol", {})
         hazard_cfg = strategy_config.get("hazard", {})
+        fees_cfg = strategy_config.get("fees", {})
+        autocal_cfg = strategy_config.get("autocal", {})
 
         symbol_meta = quote_cfg.get("symbol_meta")
         # Tick/lot size come from settings meta, inject via controller; fallback to typical defaults
         self.tick_size = float(symbol_meta.get("tick_size", 0.01)) if symbol_meta else 0.01
         ttl_ms = float(quote_cfg.get("ttl_ms", 2000)) if quote_cfg else 2000.0
         self.ttl_seconds = max(ttl_ms / 1000.0, 1e-3)
+        self.min_spread_ticks = float(quote_cfg.get("min_spread_ticks", 1))
         self.qmax = float(risk_cfg.get("qmax", 0.1))
         self.half_life_s = float(vol_cfg.get("ewma_half_life_s", 60.0))
         self.sigma_floor = max(float(vol_cfg.get("floor", 1e-4)), 5e-5)
@@ -92,6 +95,13 @@ class ASAutoCalibrator:
         self.variance_dt_floor = max(float(vol_cfg.get("variance_dt_floor_s", 0.05)), 1e-6)
         self.hazard_fallback_A = float(hazard_cfg.get("A", 5.0))
         self.hazard_fallback_k = float(hazard_cfg.get("k", 0.7))
+        maker_bps = float(fees_cfg.get("maker_bps", 0.0))
+        taker_bps = float(fees_cfg.get("taker_bps", maker_bps))
+        edge_bps = float(fees_cfg.get("edge_bps", fees_cfg.get("safety_bps", 0.0)) or 0.0)
+        explicit_floor_bps = float(fees_cfg.get("min_total_bps", 0.0) or 0.0)
+        round_trip_bps = 2.0 * (taker_bps if taker_bps > 0.0 else maker_bps)
+        self.fee_floor_bps = max(explicit_floor_bps, round_trip_bps + edge_bps, 0.0)
+        self.fee_floor_weight = float(autocal_cfg.get("fee_floor_weight", 1.0))
 
         self.gamma_min = 1e-7
         self.gamma_max = 1e-3
@@ -242,7 +252,15 @@ class ASAutoCalibrator:
         if mid is None or mid <= 0:
             mid = 1.0
         sigma_abs = max(sigma_rel * mid, 1e-8)
-        delta_target = max(self.ticks_target * self.tick_size, EPS)
+        target_ticks = self.ticks_target
+        min_ticks = max(self.min_spread_ticks, 0.0)
+        if self.fee_floor_bps > 0.0 and mid > 0.0 and self.tick_size > 0.0:
+            total_spread_px = (self.fee_floor_bps / 10_000.0) * mid
+            half_spread_px = total_spread_px / 2.0
+            ticks_from_fees = half_spread_px / self.tick_size
+            min_ticks = max(min_ticks, ticks_from_fees * max(self.fee_floor_weight, 0.0))
+        target_ticks = max(target_ticks, min_ticks)
+        delta_target = max(target_ticks * self.tick_size, EPS)
         tau_eff = min(max(tau, 1e-3), self.ttl_seconds)
         qmax = max(self.qmax, EPS)
         initial = delta_target / max(qmax * (sigma_abs ** 2) * tau_eff, 1e-12)

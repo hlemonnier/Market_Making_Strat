@@ -22,6 +22,7 @@ class PaperRules:
     tif_allowed: set[str]
     maker_fee_bps: float
     taker_fee_bps: float
+    maker_fill_ratio: float
     mark_mode: str
     hours_enabled: bool
     risk: Mapping[str, Any]
@@ -54,6 +55,7 @@ class PaperRules:
             tif_allowed=tif_set,
             maker_fee_bps=float(fees_cfg.get("maker_bps", 0.0)),
             taker_fee_bps=float(fees_cfg.get("taker_bps", 0.0)),
+            maker_fill_ratio=max(0.0, min(1.0, float(fees_cfg.get("maker_probability", 0.5)))),
             mark_mode=str(paper_cfg.get("mark_mode", "bid_ask")),
             hours_enabled=bool(hours_cfg.get("enabled", True)),
             risk=risk_cfg,

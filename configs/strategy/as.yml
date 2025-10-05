@@ -28,8 +28,9 @@ vol:
   floor: 1.0e-4
   ceil: 5.0e-2
 fees:
-  maker_bps: 1
-  taker_bps: 5
+  maker_bps: 0.2
+  taker_bps: 0.2
+  edge_bps: 0.05
 deterministic:
   enable: true
 autocal:
@@ -38,6 +39,7 @@ autocal:
   window_s: 1800
   fill_ratio_target: 0.35
   ticks_target: 2.5
+  fee_floor_weight: 1.2
 v15:
   replace:
     w: { drift: 0.25, ofi: 0.25, vol: 0.2, spread_gap: 0.2, ttl: 0.1 }
