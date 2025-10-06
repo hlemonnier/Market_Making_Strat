@@ -71,6 +71,8 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
         exposures=exposures,
         inventory_manager=inventory,
         replace_config=replace_cfg,
+        ev_replace_threshold_bps=0.1,
+        replace_cooldown_ms=0.0,
     )
 
     now = datetime.now(timezone.utc)

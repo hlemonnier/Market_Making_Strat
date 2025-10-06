@@ -35,16 +35,19 @@ def reservation_price(
     mid: float,
     inventory: float,
     gamma: float,
-    sigma: float,
+    sigma_abs: float,
     tau: float,
     config: QuoteConfig,
 ) -> float:
-    """Compute reservation price with inventory skew bounded by max_shift_ticks."""
+    """Compute reservation price with inventory skew bounded by max_shift_ticks.
+
+    ``sigma_abs`` is the absolute volatility (price units per sqrt(second)).
+    """
 
     gamma = max(gamma, 1e-8)
     tau = max(tau, 1e-6)
-    sigma = max(sigma, 0.0)
-    shift = inventory * gamma * (sigma ** 2) * tau
+    sigma_abs = max(sigma_abs, 0.0)
+    shift = inventory * gamma * (sigma_abs ** 2) * tau
     max_shift = config.max_shift_ticks * config.tick_size
     if shift > max_shift:
         shift = max_shift
@@ -57,7 +60,7 @@ def optimal_half_spread(
     *,
     gamma: float,
     hazard_k: float,
-    sigma: float,
+    sigma_abs: float,
     tau: float,
     config: QuoteConfig,
 ) -> float:
@@ -66,10 +69,10 @@ def optimal_half_spread(
     gamma = max(gamma, 1e-8)
     hazard_k = max(hazard_k, 1e-8)
     tau = max(tau, 1e-6)
-    sigma = max(sigma, 0.0)
+    sigma_abs = max(sigma_abs, 0.0)
 
     intrinsic = (1.0 / gamma) * log(1.0 + gamma / hazard_k)
-    diffusion = 0.5 * gamma * (sigma ** 2) * tau
+    diffusion = 0.5 * gamma * (sigma_abs ** 2) * tau
     half_spread = (intrinsic + diffusion) * max(config.spread_scale, 0.1)
 
     min_spread = config.min_spread_ticks * config.tick_size

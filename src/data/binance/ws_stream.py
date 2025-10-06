@@ -9,8 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
 import httpx
-import websockets
-from websockets.client import WebSocketClientProtocol
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 from core.config import Settings
@@ -58,7 +57,7 @@ class BinanceWebSocketStream:
         self._flush_interval = max(0.1, flush_interval)
         self._stop = asyncio.Event()
         self._flush_task: asyncio.Task[None] | None = None
-        self._conn: WebSocketClientProtocol | None = None
+        self._conn: ClientConnection | None = None
         self._depth_buffer: list[dict[str, Any]] = []
         self._bbo_buffer: list[dict[str, Any]] = []
         self._trade_buffer: list[dict[str, Any]] = []
@@ -223,7 +222,7 @@ class BinanceWebSocketStream:
 
         url = self._build_ws_url(self._streams)
         LOGGER.info("Connecting to Binance WS %s", url)
-        self._conn = await websockets.connect(
+        self._conn = await connect(
             url,
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_interval * 2,

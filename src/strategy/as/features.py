@@ -34,6 +34,9 @@ class FeatureSnapshot:
     depth_median_ask: float | None
     mid_velocity: float | None
     ts: datetime | None
+    mid_drift_px_0p2: float = 0.0
+    mid_drift_ticks_0p2: float = 0.0
+    ofi_abs_p95: float = 0.0
 
 
 class FeatureExtractor:
@@ -73,10 +76,12 @@ class FeatureExtractor:
 
         self._mid_history: Deque[Tuple[datetime, float]] = deque(maxlen=10_000)
         self._ofi_events: Deque[Tuple[datetime, float]] = deque(maxlen=2_000)
+        self._ofi_abs_samples: Deque[Tuple[datetime, float]] = deque(maxlen=10_000)
         self._depth_samples_bid: Deque[Tuple[datetime, float]] = deque(maxlen=3_600)
         self._depth_samples_ask: Deque[Tuple[datetime, float]] = deque(maxlen=3_600)
         self._sigma_history_cache: Deque[float] = deque(maxlen=10_000)
         self._imbalance: float | None = None
+        self._ofi_abs_window = max(self._ofi_window * 10.0, 30.0)
 
     # ------------------------------------------------------------------
     # Public API
@@ -157,6 +162,9 @@ class FeatureExtractor:
         depth_median_bid = self._median(self._depth_values(self._depth_samples_bid, now))
         depth_median_ask = self._median(self._depth_values(self._depth_samples_ask, now))
         velocity = self._mid_velocity(now)
+        drift_px = self._mid_drift(now, horizon_s=0.2)
+        drift_ticks = drift_px / self._tick_size if self._tick_size > 0 else 0.0
+        ofi_abs_p95 = self._ofi_abs_percentile(now, 0.95)
         return FeatureSnapshot(
             mid=self.mid,
             prev_mid=self._prev_mid_snapshot,
@@ -173,6 +181,9 @@ class FeatureExtractor:
             depth_median_ask=depth_median_ask,
             mid_velocity=velocity,
             ts=now,
+            mid_drift_px_0p2=drift_px,
+            mid_drift_ticks_0p2=drift_ticks,
+            ofi_abs_p95=ofi_abs_p95,
         )
 
     def mid_at(self, ts: datetime) -> float | None:
@@ -237,6 +248,8 @@ class FeatureExtractor:
         if bid_contrib or ask_contrib:
             self._ofi_events.append((ts, bid_contrib + ask_contrib))
             self._prune_time_series(self._ofi_events, self._ofi_window, ts)
+            self._ofi_abs_samples.append((ts, abs(bid_contrib + ask_contrib)))
+            self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, ts)
 
         bid_qty_current = self._best_bid_qty or 0.0
         ask_qty_current = self._best_ask_qty or 0.0
@@ -317,6 +330,20 @@ class FeatureExtractor:
             return None
         return (latest_mid - reference[1]) / dt
 
+    def _mid_drift(self, now: datetime | None, *, horizon_s: float) -> float:
+        if now is None or not self._mid_history:
+            return 0.0
+        target = now - timedelta(seconds=horizon_s)
+        reference_mid = None
+        for entry_ts, entry_mid in reversed(self._mid_history):
+            if entry_ts <= target:
+                reference_mid = entry_mid
+                break
+        if reference_mid is None:
+            reference_mid = self._mid_history[0][1]
+        latest_mid = self._mid_history[-1][1]
+        return latest_mid - reference_mid
+
     def _recent_sigma_values(self, now: datetime | None) -> List[float]:
         if now is None:
             return []
@@ -332,6 +359,20 @@ class FeatureExtractor:
             return []
         self._prune_time_series(series, self._depth_window, now)
         return [depth for _, depth in series]
+
+    def _ofi_abs_percentile(self, now: datetime | None, percentile: float) -> float:
+        if now is None:
+            return 0.0
+        self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, now)
+        values = [value for _, value in self._ofi_abs_samples if value is not None]
+        if not values:
+            return 0.0
+        values.sort()
+        if len(values) == 1:
+            return values[0]
+        idx = int(round(percentile * (len(values) - 1)))
+        idx = max(0, min(idx, len(values) - 1))
+        return values[idx]
 
     def _prune_time_series(
         self,

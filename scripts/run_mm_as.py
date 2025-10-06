@@ -445,9 +445,11 @@ def main(
         controller_metrics = controller.metrics_snapshot()
         runtime_stats: dict[str, object] = {}
         runtime_stats.update(controller_metrics)
+        hazard_cfg = strat_cfg.get("hazard", {}) if isinstance(strat_cfg.get("hazard"), dict) else {}
+        hazard_kpi_enabled = bool(hazard_cfg.get("kpi_enabled", True))
         if engine_metrics:
             runtime_stats.update({k: v for k, v in engine_metrics.items() if k != "hazard"})
-            if "hazard" in engine_metrics:
+            if "hazard" in engine_metrics and hazard_kpi_enabled:
                 runtime_stats["hazard"] = engine_metrics["hazard"]
 
         if errors:

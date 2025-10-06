@@ -24,7 +24,7 @@ def test_reservation_price_clamped_by_max_shift() -> None:
         mid=mid,
         inventory=2.0,  # large inventory to force clamp
         gamma=0.5,
-        sigma=0.2,
+        sigma_abs=0.2,
         tau=10.0,
         config=config,
     )
@@ -44,7 +44,7 @@ def test_optimal_half_spread_respects_tick_bounds() -> None:
     half_spread = optimal_half_spread(
         gamma=0.1,
         hazard_k=0.01,
-        sigma=0.5,
+        sigma_abs=0.5,
         tau=120.0,
         config=config,
     )

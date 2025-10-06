@@ -93,6 +93,8 @@ async def test_replace_score_thresholds_respects_theta_and_counts_saves() -> Non
         exposures=exposures,
         inventory_manager=inventory,
         replace_config=replace_cfg,
+        ev_replace_threshold_bps=0.1,
+        replace_cooldown_ms=0.0,
     )
 
     now = datetime.now(timezone.utc)

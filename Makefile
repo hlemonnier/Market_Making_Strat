@@ -7,7 +7,9 @@ TO ?=
 SPEED ?=
 AUTOCAL_INTERVAL ?= 600
 
-.PHONY: install dev test test-ci lint fmt run backfill ingest replay paper strategy autocal live live-cal
+RUN_MM = PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
+
+.PHONY: install dev test test-ci lint fmt backfill ingest replay paper autocal live live-cal
 
 install:
 	$(PIP) install -e .
@@ -36,20 +38,17 @@ ingest:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_ingest_binance_ws
 
 replay:
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as --no-stream $(if $(FROM),--from-ts $(FROM),) $(if $(TO),--to-ts $(TO),) $(if $(SPEED),--replay-speed $(SPEED),)
+	$(RUN_MM) --no-stream $(if $(FROM),--from-ts $(FROM),) $(if $(TO),--to-ts $(TO),) $(if $(SPEED),--replay-speed $(SPEED),)
 
 paper:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_paper_engine
-
-strategy:
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
 
 autocal:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_autocal
 
 live:
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
+	$(RUN_MM)
 
 live-cal:
 	@echo "Starting live strategy with auto-calibration every $(AUTOCAL_INTERVAL)s"
-	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as --autocal-interval $(AUTOCAL_INTERVAL)
+	$(RUN_MM) --autocal-interval $(AUTOCAL_INTERVAL)

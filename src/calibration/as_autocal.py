@@ -94,7 +94,7 @@ class ASAutoCalibrator:
         self.sigma_ceil = min(float(vol_cfg.get("ceil", 5e-2)), 5e-2)
         self.variance_dt_floor = max(float(vol_cfg.get("variance_dt_floor_s", 0.05)), 1e-6)
         self.hazard_fallback_A = float(hazard_cfg.get("A", 5.0))
-        self.hazard_fallback_k = float(hazard_cfg.get("k", 0.7))
+        self.hazard_fallback_k = float(hazard_cfg.get("k", 100.0))
         maker_bps = float(fees_cfg.get("maker_bps", 0.0))
         taker_bps = float(fees_cfg.get("taker_bps", maker_bps))
         edge_bps = float(fees_cfg.get("edge_bps", fees_cfg.get("safety_bps", 0.0)) or 0.0)

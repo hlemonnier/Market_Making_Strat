@@ -1,16 +1,18 @@
 symbol: BTCUSDC
-refresh_ms: 400
+refresh_ms: 120
 quote:
-  ttl_ms: 5000
+  ttl_ms: 1800
   min_spread_ticks: 1
   max_spread_ticks: 16
   max_shift_ticks: 25
-  size_base: 0.01
-  size_floor: 0.002
+  size_base: 0.004
+  size_floor: 0.0015
   size_decay: linear
   maker_tif: DAY
+  inventory_size_kappa: 0.8
 risk:
   qmax: 0.1
+  inventory_gate_threshold: 0.4
   kill_switch:
     max_drawdown_usd: 500
     max_sigma_p99: 2
@@ -20,9 +22,10 @@ micro:
   pegging: none
 hazard:
   A: 5.0
-  k: 0.7
+  k: 100.0
   rho_min: 1.0e-6
   rho_max: 1.0e3
+  kpi_enabled: false
 vol:
   ewma_half_life_s: 60
   floor: 1.0e-4
@@ -31,6 +34,10 @@ fees:
   maker_bps: 0.2
   taker_bps: 0.2
   edge_bps: 0.05
+ev:
+  place_min_bps: 0.1
+  replace_improve_bps: 0.1
+  replace_cooldown_ms: 500
 deterministic:
   enable: true
 autocal:
@@ -38,13 +45,13 @@ autocal:
   interval_s: 900
   window_s: 1800
   fill_ratio_target: 0.35
-  ticks_target: 2.5
+  ticks_target: 3.0
   fee_floor_weight: 1.2
 v15:
   replace:
     w: { drift: 0.25, ofi: 0.25, vol: 0.2, spread_gap: 0.2, ttl: 0.1 }
-    theta: 0.65
-    min_hold_ms: 400
+    theta: 0.73
+    min_hold_ms: 1000
   skew:
     use_ofi: true
     beta_ofi: 0.5
