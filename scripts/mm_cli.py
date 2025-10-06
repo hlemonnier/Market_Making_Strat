@@ -53,15 +53,44 @@ from data.storage import models as m
 from data.storage.repo import MarketDataRepository
 import yaml
 
+try:
+    from rich.console import Console
+    from rich.table import Table
+    from rich.panel import Panel
+    from rich.text import Text
+    RICH_AVAILABLE = True
+except ImportError:
+    Console = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+    Text = None  # type: ignore[assignment]
+    RICH_AVAILABLE = False
+
 VENUE_DEFAULT = os.environ.get("VENUE", "binance_spot")
 ROOT = Path(__file__).resolve().parents[1]
 AUTOCAL_DEFAULT = 900
+
+if RICH_AVAILABLE:
+    console = Console(highlight=False)
+else:
+    console = None
 
 STATE: dict[str, Any] = {
     "default_symbol": None,
     "autocal_interval": AUTOCAL_DEFAULT,
     "recent_runs": [],
     "last_launch": None,
+}
+
+COMMAND_CATEGORIES: dict[str, str] = {
+    "/live": "Live",
+    "/live-cal": "Live",
+    "/replay": "Replay",
+    "/runs": "Data",
+    "/recent": "Data",
+    "/kpi": "Diagnostics",
+    "/help": "Meta",
+    "/exit": "Meta",
 }
 
 app = typer.Typer(add_completion=False, help="Interactive launcher for MM workflows (Codex-style palette).")
@@ -105,6 +134,15 @@ if PROMPT_TOOLKIT_AVAILABLE:
         "prompt": "ansicyan bold",
         "arrow": "ansicyan",
     })
+    SESSION_KEY_BINDINGS = KeyBindings()
+
+    @SESSION_KEY_BINDINGS.add("c-k")
+    def _(event) -> None:  # pragma: no cover - interactive helper
+        event.app.current_buffer.insert_text("/")
+
+    @SESSION_KEY_BINDINGS.add("c-q")
+    def _(event) -> None:  # pragma: no cover - interactive helper
+        event.app.exit(exception=KeyboardInterrupt())
 else:
 
     class SlashCompleter:  # fallback stub
@@ -112,6 +150,7 @@ else:
             pass
 
     PROMPT_STYLE = None
+    SESSION_KEY_BINDINGS = None
 
 
 def _supports_dialog() -> bool:
@@ -183,6 +222,14 @@ def _interactive_select(title: str, options: list[tuple[str, str]], default_valu
     )
 
     return app.run()
+
+
+def _bottom_toolbar() -> HTML | None:
+    if not PROMPT_TOOLKIT_AVAILABLE:
+        return None
+    return HTML('<toolbar>Enter=run  Tab=complete  Ctrl+K=/  Ctrl+Q=quit</toolbar>')
+
+
 
 
 async def _fetch_runs(
@@ -278,10 +325,13 @@ def _format_duration(start: datetime | None, end: datetime | None) -> str:
 
 def _print_banner() -> None:
     app_cfg = get_app_config()
-    header = "┌────────────────────────────────────────────┐\n"
-    header += "│  mm-cli command palette (β)                │\n"
-    header += "└────────────────────────────────────────────┘"
-    typer.echo(header)
+    if RICH_AVAILABLE and console is not None:
+        console.print(Panel.fit("mm-cli command palette [β]", style="bold cyan", border_style="cyan"))
+    else:
+        header = "┌────────────────────────────────────────────┐\n"
+        header += "│  mm-cli command palette (β)                │\n"
+        header += "└────────────────────────────────────────────┘"
+        typer.echo(header)
     STATE["default_symbol"] = STATE.get("default_symbol") or app_cfg.primary_symbol.upper()
     message = f"Active venue: {VENUE_DEFAULT}   default symbol: {STATE['default_symbol']}\n"
     message += (
@@ -323,21 +373,30 @@ def _run_subprocess(
 
 def _print_status_line() -> None:
     last = STATE.get("last_launch") or {}
-    summary = f"last: {last.get('mode', '-')}/{last.get('symbol', '-')}"
-    typer.secho(
+    summary = f"last: {last.get('mode', '-')}/{last.get('symbol', '-') }"
+    text = (
         f"Status | venue {VENUE_DEFAULT} | default {STATE.get('default_symbol', '-') }"
-        f" | autocal {STATE.get('autocal_interval', AUTOCAL_DEFAULT)}s | recent {len(STATE.get('recent_runs', []))} | {summary}",
-        fg="cyan",
+        f" | autocal {STATE.get('autocal_interval', AUTOCAL_DEFAULT)}s | "
+        f"recent {len(STATE.get('recent_runs', []))} | {summary}"
     )
+    if RICH_AVAILABLE and console is not None:
+        console.print(Text(text, style="cyan"))
+    else:
+        typer.secho(text, fg="cyan")
 
 
 def _show_launch_context(context: Mapping[str, Any]) -> None:
     STATE["last_launch"] = dict(context)
-    lines = [f"{key}: {value}" for key, value in context.items()]
-    typer.secho("┌ Launch", fg="green", bold=True)
-    for line in lines:
-        typer.secho(f"│ {line}", fg="green")
-    typer.secho("└────────", fg="green", bold=True)
+    if RICH_AVAILABLE and console is not None:
+        table = Table.grid(expand=False)
+        for key, value in context.items():
+            table.add_row(f"[bold]{key}[/bold]", str(value))
+        console.print(Panel(table, title="Launch", border_style="green"))
+    else:
+        typer.secho("┌ Launch", fg="green", bold=True)
+        for key, value in context.items():
+            typer.secho(f"│ {key}: {value}", fg="green")
+        typer.secho("└────────", fg="green", bold=True)
 
 
 def _prompt_symbol(default_symbol: str) -> str:
@@ -431,6 +490,32 @@ def _prompt_autocal_interval_manual(default_interval: int = 900) -> int:
 
 
 def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
+    if RICH_AVAILABLE and console is not None and Table is not None:
+        table = Table(title=None, header_style="bold", box=None)
+        table.add_column("idx", justify="right", no_wrap=True)
+        table.add_column("symbol", justify="left")
+        table.add_column("mode", justify="left")
+        table.add_column("det", justify="center")
+        table.add_column("start", justify="left")
+        table.add_column("end", justify="left")
+        table.add_column("duration", justify="left")
+        table.add_column("uuid", justify="left")
+        for idx, row in enumerate(rows, start=1):
+            mode = (row.get("mode") or "-").upper()
+            deterministic = "Y" if row.get("deterministic") else "N"
+            table.add_row(
+                str(idx),
+                str(row.get("symbol", "-")),
+                mode,
+                deterministic,
+                _format_time(row.get("started_at")),
+                _format_time(row.get("ended_at")),
+                _format_duration(row.get("started_at"), row.get("ended_at")),
+                str(row.get("run_uuid", "-")),
+            )
+        console.print(table)
+        return
+
     typer.echo(
         "┌ idx ─ symbol ─ mode ─ det ────── start ───────────── end ───────────── duration ───── uuid"
     )
@@ -720,6 +805,8 @@ def _handle_live(args: Sequence[str]) -> None:
         else:
             symbol = _prompt_symbol(default_symbol)
 
+    STATE["default_symbol"] = symbol.upper()
+
     if not _maybe_warn_active_runs(symbol):
         return
 
@@ -771,6 +858,7 @@ def _handle_live_cal(args: Sequence[str]) -> None:
         interval = _prompt_autocal_interval(STATE.get("autocal_interval", AUTOCAL_DEFAULT))
 
     STATE["autocal_interval"] = interval
+    STATE["default_symbol"] = symbol.upper()
 
     context = {"mode": "live-cal", "symbol": symbol.upper(), "autocal_interval": interval}
 
@@ -811,6 +899,7 @@ def _handle_replay(args: Sequence[str]) -> None:
             typer.echo("Replay aborted.")
             return
         symbol = selected_symbol
+    STATE["default_symbol"] = symbol.upper()
     runs = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter="live"))
     if not runs:
         typer.echo(f"No live runs found for {symbol}.")
@@ -952,6 +1041,7 @@ def _handle_kpi(args: Sequence[str]) -> None:
         return
 
     symbol = symbol.upper()
+    STATE["default_symbol"] = symbol
     if args:
         remaining = list(args[1:])
     if symbol not in symbols:
@@ -1017,14 +1107,30 @@ def _handle_recent(_: Sequence[str]) -> None:
         if summary_path:
             typer.echo(f"  [{idx}] summary -> {summary_path}")
     typer.echo("Use /kpi <index> to open one of these runs directly.")
+    STATE["last_launch"] = {"mode": "recent", "symbol": STATE.get("default_symbol", "-")}
+    _print_status_line()
 
 
 def _handle_help(_: Sequence[str]) -> None:
-    typer.echo("Commands:")
-    for cmd in COMMANDS:
-        aliases = ", ".join(alias for alias in cmd.aliases if alias != cmd.name)
-        label = f"{cmd.name}" if not aliases else f"{cmd.name} ({aliases})"
-        typer.echo(f"  {label:<20}  {cmd.description}")
+    entries = []
+    for spec in COMMANDS:
+        aliases = ", ".join(alias for alias in spec.aliases if alias != spec.name)
+        category = COMMAND_CATEGORIES.get(spec.name, "Misc")
+        entries.append((spec.name, category, spec.description, aliases))
+    if RICH_AVAILABLE and console is not None and Table is not None:
+        table = Table(title="Commands", header_style="bold cyan")
+        table.add_column("Command")
+        table.add_column("Category")
+        table.add_column("Description")
+        table.add_column("Aliases")
+        for name, category, desc, aliases in entries:
+            table.add_row(name, category, desc, aliases)
+        console.print(table)
+    else:
+        typer.echo("Commands:")
+        for name, category, desc, aliases in entries:
+            label = f"{name} ({aliases})" if aliases else name
+            typer.echo(f"  {label:<20}  [{category}] {desc}")
 
 
 def _handle_exit(_: Sequence[str]) -> None:
@@ -1080,6 +1186,8 @@ def main() -> None:
             history=InMemoryHistory(),
             completer=completer,
             complete_while_typing=True,
+            key_bindings=SESSION_KEY_BINDINGS,
+            bottom_toolbar=_bottom_toolbar,
         )
         while True:
             try:
