@@ -199,6 +199,10 @@ def _classify_process_line(line: str) -> tuple[str, str]:
 def _emit_process_line(line: str) -> None:
     stripped = line.rstrip()
     if not stripped:
+        if RICH_AVAILABLE and console is not None:
+            console.print()
+        else:
+            typer.echo()
         return
     icon, style = _classify_process_line(stripped)
     if RICH_AVAILABLE and console is not None and Text is not None:
@@ -788,6 +792,8 @@ def _select_symbol(options: list[str], default_symbol: str) -> str | None:
 
 
 def _maybe_warn_active_runs(symbol: str) -> bool:
+    if not STATE.get("db_enabled", True):
+        return True
     try:
         active = asyncio.run(_fetch_active_live_runs(symbol))
     except Exception as exc:
@@ -991,13 +997,19 @@ def _handle_live(args: Sequence[str]) -> None:
             symbol = _prompt_symbol(default_symbol)
 
     STATE["default_symbol"] = symbol.upper()
+    db_active = bool(STATE.get("db_enabled", True))
 
-    if not _maybe_warn_active_runs(symbol):
-        return
+    if db_active:
+        if not _maybe_warn_active_runs(symbol):
+            return
+    else:
+        typer.secho("DB désactivée : lancement live sans persistance ni historique.", fg="yellow")
 
     context = {"mode": "live", "symbol": symbol.upper()}
 
     def _after(result):
+        if not STATE.get("db_enabled", True):
+            return
         try:
             run = asyncio.run(_fetch_latest_run(symbol, "live"))
         except ModuleNotFoundError as exc:
@@ -1035,8 +1047,13 @@ def _handle_live_cal(args: Sequence[str]) -> None:
         else:
             symbol = _prompt_symbol(default_symbol)
 
-    if not _maybe_warn_active_runs(symbol):
-        return
+    db_active = bool(STATE.get("db_enabled", True))
+
+    if db_active:
+        if not _maybe_warn_active_runs(symbol):
+            return
+    else:
+        typer.secho("DB désactivée : autocalibration live sans persistance.", fg="yellow")
 
     if remaining:
         try:
@@ -1053,6 +1070,8 @@ def _handle_live_cal(args: Sequence[str]) -> None:
     context = {"mode": "live-cal", "symbol": symbol.upper(), "autocal_interval": interval}
 
     def _after(result):
+        if not STATE.get("db_enabled", True):
+            return
         try:
             run = asyncio.run(_fetch_latest_run(symbol, "live"))
         except ModuleNotFoundError as exc:
@@ -1377,13 +1396,12 @@ def _handle_exit(_: Sequence[str]) -> None:
 
 
 COMMANDS: tuple[CommandSpec, ...] = (
-    CommandSpec("/live", "Start live paper loop", _handle_live, aliases=("live",), requires_db=True),
+    CommandSpec("/live", "Start live paper loop", _handle_live, aliases=("live",)),
     CommandSpec(
         "/live-cal",
         "Live loop avec autocalibration",
         _handle_live_cal,
         aliases=("live-cal",),
-        requires_db=True,
     ),
     CommandSpec("/replay", "Replay a recorded window", _handle_replay, aliases=("replay",), requires_db=True),
     CommandSpec("/runs", "List recent live runs", _handle_runs, aliases=("runs",), requires_db=True),

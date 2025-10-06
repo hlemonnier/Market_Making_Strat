@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import ssl
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
@@ -68,6 +69,17 @@ class BinanceWebSocketStream:
         self._ws_stream_templates: list[str] = [str(item) for item in ws_cfg.get("streams", ["bookTicker"])]
         self._ws_multiplex: bool = bool(ws_cfg.get("multiplex", True))
         self._ping_interval = float(ws_cfg.get("ping_interval_sec", 15))
+        ws_verify_ssl = bool(ws_cfg.get("verify_ssl", True))
+        ws_cafile = ws_cfg.get("cafile")
+        self._ssl_context = ssl.create_default_context()
+        if ws_cafile:
+            try:
+                self._ssl_context.load_verify_locations(cafile=ws_cafile)
+            except Exception:  # pragma: no cover - configuration error
+                LOGGER.warning("Failed to load websocket CA file %s", ws_cafile, exc_info=True)
+        if not ws_verify_ssl:
+            self._ssl_context.check_hostname = False
+            self._ssl_context.verify_mode = ssl.CERT_NONE
         symbol_map = venue_cfg.get("symbol_map", {})
         self._ws_symbols = [symbol_map.get(symbol, symbol.lower()) for symbol in self.symbols]
         self._streams = self._build_streams()
@@ -80,9 +92,18 @@ class BinanceWebSocketStream:
         self._rest_client: httpx.AsyncClient | None = None
         if self._use_rest:
             base_url = rest_cfg.get("base_url", venue_cfg.get("api_base", "https://api.binance.com"))
+            rest_verify_ssl = rest_cfg.get("verify_ssl", True)
+            rest_cafile = rest_cfg.get("cafile")
+            if not rest_verify_ssl:
+                rest_verify_param: bool | str = False
+            elif rest_cafile:
+                rest_verify_param = rest_cafile
+            else:
+                rest_verify_param = True
             self._rest_client = httpx.AsyncClient(
                 base_url=base_url,
                 timeout=httpx.Timeout(10.0, connect=5.0, read=10.0),
+                verify=rest_verify_param,
             )
 
     async def bootstrap(self) -> None:
@@ -227,6 +248,7 @@ class BinanceWebSocketStream:
             ping_interval=self._ping_interval,
             ping_timeout=self._ping_interval * 2,
             close_timeout=5,
+            ssl=self._ssl_context,
         )
 
     async def _consume(self) -> None:

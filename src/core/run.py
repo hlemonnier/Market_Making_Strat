@@ -64,7 +64,7 @@ def _resolve_git_revision(root: Path) -> str | None:
 class RunManager:
     """Manage lifecycle metadata for a strategy session run."""
 
-    repo: MarketDataRepository
+    repo: MarketDataRepository | None
     settings: Settings
     app_config: AppConfig
     symbol: str
@@ -111,6 +111,9 @@ class RunManager:
 
         if self._registered:
             return
+        if self.repo is None:
+            self._registered = True
+            return
         await self.repo.register_run(
             run_uuid=self.run_uuid,
             started_at=self.started_at,
@@ -132,6 +135,8 @@ class RunManager:
             await self.register()
         if self.ended_at is None:
             self.ended_at = _now_utc()
+        if self.repo is None:
+            return
         final_notes = notes or self.notes
         await self.repo.complete_run(self.run_uuid, ended_at=self.ended_at, notes=final_notes)
 

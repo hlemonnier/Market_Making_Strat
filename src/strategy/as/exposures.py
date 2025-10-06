@@ -8,6 +8,8 @@ from statistics import mean
 from typing import Dict, List
 
 from core.types import Order, OrderSide
+from typing import Optional
+
 from data.storage.repo import MarketDataRepository
 
 
@@ -30,7 +32,7 @@ class ExposureLogger:
     def __init__(
         self,
         *,
-        repo: MarketDataRepository,
+        repo: Optional[MarketDataRepository],
         symbol: str,
         tick_size: float,
         run_id: str | None = None,
@@ -108,7 +110,8 @@ class ExposureLogger:
             "imbalance_avg": None,
             "run_id": self._run_id,
         }
-        await self.repo.insert_exposure_batch([payload])
+        if self.repo is not None:
+            await self.repo.insert_exposure_batch([payload])
 
     async def flush(self) -> None:
         now = datetime.now(timezone.utc)

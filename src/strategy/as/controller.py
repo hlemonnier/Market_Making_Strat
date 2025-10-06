@@ -64,7 +64,7 @@ class AvellanedaStoikovV1:
         settings: Settings,
         rules: PaperRules,
         bus: EventBus,
-        repo: MarketDataRepository,
+        repo: MarketDataRepository | None,
         config: dict[str, Any],
         run_id: str | None = None,
     ) -> None:
@@ -683,6 +683,9 @@ class AvellanedaStoikovV1:
         return metrics
 
     async def _load_hazard_params(self) -> None:
+        if self.repo is None:
+            self.hazard_params = self.hazard_fallback
+            return
         persistence = HazardPersistence(self.repo.engine)
         fit = await persistence.latest_fit(self.settings.symbol)
         if fit is not None:
@@ -696,6 +699,8 @@ class AvellanedaStoikovV1:
             self.hazard_params = self.hazard_fallback
 
     async def _refresh_mm_params(self, force: bool = False) -> None:
+        if self.repo is None:
+            return
         now = datetime.now(timezone.utc)
         if not force and self._last_params_check_ts is not None and now - self._last_params_check_ts < self._param_refresh_interval:
             return

@@ -56,7 +56,21 @@ class MultiSessionReport:
     fills_total: int
 
 
-@dataclass
+def _coerce_price(payload: dict[str, object], *keys: str) -> float | None:
+    for key in keys:
+        raw = payload.get(key)
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value == 0.0:
+            continue
+        return value
+    return None
+
+
 class SessionAccounting:
     """Track fills and produce conservative PnL snapshots."""
 
@@ -75,13 +89,13 @@ class SessionAccounting:
         if event.type is not EventType.BOOK_TICKER:
             return
         payload = event.payload
-        bid = float(payload.get("bid_price", 0.0)) or None
-        ask = float(payload.get("ask_price", 0.0)) or None
+        bid = _coerce_price(payload, "bid_price", "bid", "b")
+        ask = _coerce_price(payload, "ask_price", "ask", "a")
         if bid is not None:
             self.last_bid = bid
         if ask is not None:
             self.last_ask = ask
-        if bid is not None and ask is not None:
+        if bid is not None and ask is not None and ask > bid:
             self.last_mid = (bid + ask) / 2
 
     def snapshot(self) -> SessionReport:
@@ -119,14 +133,16 @@ class MultiSessionAccounting:
 
     def __post_init__(self) -> None:
         for symbol in self.seed_symbols:
-            if symbol not in self._symbols:
-                self._symbols[symbol] = _SymbolAccounting()
+            key = symbol.upper()
+            if key not in self._symbols:
+                self._symbols[key] = _SymbolAccounting()
 
     def _ensure(self, symbol: str) -> _SymbolAccounting:
-        store = self._symbols.get(symbol)
+        key = symbol.upper()
+        store = self._symbols.get(key)
         if store is None:
             store = _SymbolAccounting()
-            self._symbols[symbol] = store
+            self._symbols[key] = store
         return store
 
     async def on_fill(self, fill: Fill) -> None:
@@ -139,13 +155,13 @@ class MultiSessionAccounting:
             return
         store = self._ensure(event.symbol)
         payload = event.payload
-        bid = float(payload.get("bid_price", 0.0)) or None
-        ask = float(payload.get("ask_price", 0.0)) or None
+        bid = _coerce_price(payload, "bid_price", "bid", "b")
+        ask = _coerce_price(payload, "ask_price", "ask", "a")
         if bid is not None:
             store.last_bid = bid
         if ask is not None:
             store.last_ask = ask
-        if bid is not None and ask is not None:
+        if bid is not None and ask is not None and ask > bid:
             store.last_mid = (bid + ask) / 2
 
     def _mark(self, store: _SymbolAccounting) -> tuple[float, float]:

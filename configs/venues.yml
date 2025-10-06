@@ -9,11 +9,13 @@ venues:
         - "{symbol}@aggTrade"
       multiplex: true
       ping_interval_sec: 15
+      verify_ssl: true
     rest:
       enabled: true
       base_url: https://api.binance.com
       depth_snapshot:
         enabled: true
         limit: 5000
+      verify_ssl: true
     symbol_map:
       BTCUSDC: btcusdc

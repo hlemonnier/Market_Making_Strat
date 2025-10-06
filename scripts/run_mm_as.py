@@ -138,9 +138,16 @@ def main(
         app_cfg = get_app_config()
         effective_symbol = symbol or app_cfg.primary_symbol
         settings = Settings.load(venue, symbol=effective_symbol)
+        db_enabled = settings.database_enabled
+        if not db_enabled and not stream:
+            raise typer.BadParameter("Replay mode (--no-stream) requires database persistence (enable db_enabled).")
         bus: EventBus[MarketDataEvent] = EventBus()
         rules = PaperRules.from_settings(settings, symbol=effective_symbol)
-        repo = MarketDataRepository(settings=settings)
+        repo: MarketDataRepository | None = None
+        if db_enabled:
+            repo = MarketDataRepository(settings=settings)
+        else:
+            typer.secho("Database disabled: running without persistence or KPI exports.", fg="yellow")
 
         strategy_config_path = ROOT / "configs" / "strategy" / "as.yml"
         strat_cfg = load_strategy_config(strategy_config_path)
@@ -242,7 +249,7 @@ def main(
         session_logger.info(f"Session started for {effective_symbol}")
 
         autocal_task: asyncio.Task[None] | None = None
-        if effective_autocal_interval > 0:
+        if effective_autocal_interval > 0 and repo is not None:
             calibrator = ASAutoCalibrator(
                 repo=repo,
                 symbol=effective_symbol,
@@ -267,6 +274,8 @@ def main(
                     await asyncio.sleep(max(effective_autocal_interval, 1))
 
             autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
+        elif effective_autocal_interval > 0 and repo is None:
+            typer.secho("Auto-calibration skipped: database disabled.", fg="yellow")
 
         accounting = MultiSessionAccounting(
             mark_mode=rules.mark_mode, seed_symbols=(effective_symbol,)
@@ -283,174 +292,98 @@ def main(
 
         bus.subscribe("fills", _log_fill)
 
+
         async def _pnl_printer() -> None:
-            def render() -> list[str]:
+            is_tty = sys.stdout.isatty()
+            prev_summary: str | None = None
+            prev_table_sig: str | None = None
+            prev_logs_len = 0
+
+            def render() -> tuple[str, list[str], list[str]]:
                 snapshot = accounting.snapshot()
                 total = snapshot.total
                 total_bps = "-" if total.bps is None else f"{total.bps:+.2f}"
                 total_bps_net = "-" if total.bps_net is None else f"{total.bps_net:+.2f}"
-                rows: list[str] = []
+                summary = (
+                    f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
+                    f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   "
+                    f"Fills:{snapshot.fills_total}   Bps:{total_bps}   BpsNet:{total_bps_net}"
+                )
 
-                if RICH_AVAILABLE and charm_console is not None and Table is not None and Panel is not None:
-                    summary = Table.grid(expand=False, padding=(0, 2))
-                    summary.add_column(style="charm.label", justify="right")
-                    summary.add_column(style="charm.value", justify="left")
-                    summary.add_row("PnL (net)", f"{total.total_pnl:+.2f}")
-                    summary.add_row("Realized", f"{total.cash:+.2f}")
-                    summary.add_row("Unrealized", f"{total.unrealised_pnl:+.2f}")
-                    summary.add_row("Fees", f"{total.fees_paid:.2f}")
-                    summary.add_row("Fills", str(snapshot.fills_total))
-                    summary.add_row("Bps", total_bps)
-                    summary.add_row("Bps net", total_bps_net)
-
-                    renderables = [
-                        Panel(
-                            summary,
-                            title=Text("Session Metrics", style="charm.subtitle") if Text is not None else "Session Metrics",
-                            border_style="charm.border",
-                            box=box.ROUNDED if box is not None else None,
-                        )
-                    ]
-
-                    if snapshot.per_symbol:
-                        symbol_table = Table(
-                            show_header=True,
-                            header_style="charm.label",
-                            style="charm.value",
-                            box=box.SIMPLE_HEAVY if box is not None else None,
-                            border_style="charm.border",
-                        )
-                        symbol_table.add_column("Symbol", justify="left")
-                        symbol_table.add_column("Position", justify="right")
-                        symbol_table.add_column("Mid", justify="right")
-                        symbol_table.add_column("Cash", justify="right")
-                        symbol_table.add_column("Fees", justify="right")
-                        symbol_table.add_column("Unrealized", justify="right")
-                        symbol_table.add_column("Total", justify="right")
-                        symbol_table.add_column("Bps", justify="right")
-                        symbol_table.add_column("Bps net", justify="right")
-                        symbol_table.add_column("Fills", justify="right")
-
-                        for row in snapshot.per_symbol:
-                            mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
-                            bps_str = "-" if row.bps is None else f"{row.bps:+.2f}"
-                            bps_net_str = "-" if row.bps_net is None else f"{row.bps_net:+.2f}"
-                            symbol_table.add_row(
-                                row.symbol,
-                                f"{row.position:+.4f}",
-                                mid_str,
-                                f"{row.cash:+.2f}",
-                                f"{row.fees_paid:.2f}",
-                                f"{row.unrealised_pnl:+.2f}",
-                                f"{row.total_pnl:+.2f}",
-                                bps_str,
-                                bps_net_str,
-                                str(row.fills),
-                            )
-
-                        renderables.append(
-                            Panel(
-                                symbol_table,
-                                title=Text("Symbols", style="charm.subtitle") if Text is not None else "Symbols",
-                                border_style="charm.border",
-                                box=box.ROUNDED if box is not None else None,
-                            )
-                        )
-
-                    with charm_console.capture() as capture:
-                        for renderable in renderables:
-                            charm_console.print(renderable)
-                    captured = capture.get().rstrip("\n")
-                    if captured:
-                        rows.extend(captured.split("\n"))
-                else:
-                    rows.append(
+                headers = [
+                    "Symbol",
+                    "Pos",
+                    "Mid",
+                    "Cash",
+                    "Fees",
+                    "Unrl",
+                    "Total",
+                    "Bps",
+                    "BpsNet",
+                    "Fills",
+                ]
+                widths = [12, 12, 12, 14, 10, 12, 12, 10, 10, 8]
+                table_lines: list[str] = []
+                table_lines.append("┌" + "┬".join("─" * w for w in widths) + "┐")
+                table_lines.append(
+                    "│" + "│".join(f"{headers[i]:^{widths[i]}}" for i in range(len(headers))) + "│"
+                )
+                table_lines.append("├" + "┼".join("─" * w for w in widths) + "┤")
+                for row in snapshot.per_symbol:
+                    mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
+                    cols = [
+                        f"{row.symbol:<{widths[0]}}",
+                        f"{row.position:+{widths[1]}.4f}",
+                        f"{mid_str:>{widths[2]}}",
+                        f"{row.cash:+{widths[3]}.2f}",
+                        f"{row.fees_paid:>{widths[4]}.2f}",
+                        f"{row.unrealised_pnl:+{widths[5]}.2f}",
+                        f"{row.total_pnl:+{widths[6]}.2f}",
                         (
-                            f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
-                            f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   "
-                            f"Fills:{snapshot.fills_total}   Bps:{total_bps}   BpsNet:{total_bps_net}"
-                        )
-                    )
-                    if snapshot.per_symbol:
-                        headers = [
-                            "Symbol",
-                            "Pos",
-                            "Mid",
-                            "Cash",
-                            "Fees",
-                            "Unrl",
-                            "Total",
-                            "Bps",
-                            "BpsNet",
-                            "Fills",
-                        ]
-                        widths = [12, 12, 12, 14, 10, 12, 12, 10, 10, 8]
-                        top_border = "┌" + "┬".join("─" * w for w in widths) + "┐"
-                        header_line = "│" + "│".join(
-                            f"{headers[i]:^{widths[i]}}" for i in range(len(headers))
-                        ) + "│"
-                        mid_border = "├" + "┼".join("─" * w for w in widths) + "┤"
-                        bottom_border = "└" + "┴".join("─" * w for w in widths) + "┘"
-                        rows.append(top_border)
-                        rows.append(header_line)
-                        rows.append(mid_border)
-                        for row in snapshot.per_symbol:
-                            mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
-                            cols = [
-                                f"{row.symbol:<{widths[0]}}",
-                                f"{row.position:+{widths[1]}.4f}",
-                                f"{mid_str:>{widths[2]}}",
-                                f"{row.cash:+{widths[3]}.2f}",
-                                f"{row.fees_paid:>{widths[4]}.2f}",
-                                f"{row.unrealised_pnl:+{widths[5]}.2f}",
-                                f"{row.total_pnl:+{widths[6]}.2f}",
-                                (
-                                    f"{row.bps:+{widths[7]}.2f}"
-                                    if row.bps is not None
-                                    else f"{'-':>{widths[7]}}"
-                                ),
-                                (
-                                    f"{row.bps_net:+{widths[8]}.2f}"
-                                    if row.bps_net is not None
-                                    else f"{'-':>{widths[8]}}"
-                                ),
-                                f"{row.fills:>{widths[9]}}",
-                            ]
-                            rows.append("│" + "│".join(cols) + "│")
-                        rows.append(bottom_border)
+                            f"{row.bps:+{widths[7]}.2f}"
+                            if row.bps is not None
+                            else f"{'-':>{widths[7]}}"
+                        ),
+                        (
+                            f"{row.bps_net:+{widths[8]}.2f}"
+                            if row.bps_net is not None
+                            else f"{'-':>{widths[8]}}"
+                        ),
+                        f"{row.fills:>{widths[9]}}",
+                    ]
+                    table_lines.append("│" + "│".join(cols) + "│")
+                table_lines.append("└" + "┴".join("─" * w for w in widths) + "┘")
 
-                rows.extend(["", "", "Logs:"])
-                rows.extend(list(log_buffer))
-                return rows
+                logs = list(log_buffer)
+                return summary, table_lines, logs
 
-            prev_lines = 0
-            prev_width = 0
-            SAVE_POS = "\0337"
-            RESTORE_POS = "\0338"
-            CLEAR_TO_END = "\033[J"
+            clear_prefix = "\033[2J\033[H" if is_tty else ""
 
-            def emit(lines: list[str], *, first: bool) -> tuple[int, int]:
-                nonlocal prev_lines, prev_width
-                if not lines:
-                    return prev_lines, prev_width
-                width = max((len(line) for line in lines), default=0)
-                width = max(width, prev_width)
-                if first:
-                    sys.stdout.write(SAVE_POS)
+            def emit(summary: str, table_lines: list[str], logs: list[str]) -> None:
+                nonlocal prev_summary, prev_table_sig, prev_logs_len
+                if is_tty:
+                    if clear_prefix:
+                        sys.stdout.write(clear_prefix)
+                    lines = [summary, "", *table_lines, "", "Logs:", *logs]
+                    sys.stdout.write("\n".join(lines))
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
                 else:
-                    sys.stdout.write(RESTORE_POS)
-                    sys.stdout.write(CLEAR_TO_END)
+                    table_sig = "\n".join(table_lines)
+                    if summary != prev_summary or table_sig != prev_table_sig:
+                        sys.stdout.write(summary + "\n\n")
+                        sys.stdout.write(table_sig + "\n\n")
+                        prev_summary = summary
+                        prev_table_sig = table_sig
+                    if len(logs) > prev_logs_len:
+                        for line in logs[prev_logs_len:]:
+                            sys.stdout.write(line + "\n")
+                        prev_logs_len = len(logs)
+                    sys.stdout.flush()
 
-                for line in lines:
-                    sys.stdout.write(line.ljust(width) + "\n")
-
-                sys.stdout.flush()
-                prev_lines = len(lines)
-                prev_width = width
-                return prev_lines, prev_width
-
-            initial_lines = render()
-            prev_lines, prev_width = emit(initial_lines, first=True)
+            summary, table_lines, logs = render()
+            emit(summary, table_lines, logs)
+            update_event.clear()
 
             while True:
                 sleep_task = asyncio.create_task(asyncio.sleep(pnl_interval))
@@ -464,8 +397,8 @@ def main(
                         await task
                 if event_task in done:
                     update_event.clear()
-                new_lines = render()
-                prev_lines, prev_width = emit(new_lines, first=False)
+                summary, table_lines, logs = render()
+                emit(summary, table_lines, logs)
 
         typer.echo()
 
@@ -586,31 +519,34 @@ def main(
         symbol_upper = effective_symbol.upper()
         output_dir = ROOT / "logs" / "kpi" / f"{start_label}__{symbol_upper}__{mode}__{run_manager.run_id}"
 
-        aggregator = KPIAggregator(
-            repo=repo,
-            run_uuid=run_manager.run_id,
-            symbol=symbol_upper,
-            venue=settings.venue_key,
-            mode=mode,
-            started_at=run_manager.started_at,
-            ended_at=run_manager.ended_at or datetime.now(timezone.utc),
-            deterministic=run_manager.deterministic,
-            global_seed=run_manager.global_seed,
-            hazard_mode=run_manager.hazard_mode,
-            config=strat_cfg,
-            qmax=qmax,
-            ttl_ms=ttl_ms,
-            refresh_ms=refresh_ms,
-            min_spread_ticks=min_spread_ticks,
-            max_spread_ticks=max_spread_ticks,
-            runtime_stats=run_manager.runtime_stats,
-        )
-
         summary = None
-        try:
-            summary = await aggregator.compute(output_dir)
-        finally:
-            await repo.close()
+        if repo is not None:
+            aggregator = KPIAggregator(
+                repo=repo,
+                run_uuid=run_manager.run_id,
+                symbol=symbol_upper,
+                venue=settings.venue_key,
+                mode=mode,
+                started_at=run_manager.started_at,
+                ended_at=run_manager.ended_at or datetime.now(timezone.utc),
+                deterministic=run_manager.deterministic,
+                global_seed=run_manager.global_seed,
+                hazard_mode=run_manager.hazard_mode,
+                config=strat_cfg,
+                qmax=qmax,
+                ttl_ms=ttl_ms,
+                refresh_ms=refresh_ms,
+                min_spread_ticks=min_spread_ticks,
+                max_spread_ticks=max_spread_ticks,
+                runtime_stats=run_manager.runtime_stats,
+            )
+
+            try:
+                summary = await aggregator.compute(output_dir)
+            finally:
+                await repo.close()
+        else:
+            typer.secho("Skipped KPI aggregation because database is disabled.", fg="yellow")
 
         if summary is not None:
             for line in summary.console_lines:

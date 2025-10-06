@@ -1,5 +1,5 @@
 paper:
-  db_enabled: true
+  db_enabled: false
   engine:
     fill_mode: L2
     partials_enabled: true
