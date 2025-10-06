@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable, List
 
 import yaml
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -71,8 +71,17 @@ def ensure_async_driver(dsn: str) -> str:
 class AppConfig(BaseSettings):
     """Environment-driven configuration shared across the application."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="allow")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="allow",
+        populate_by_name=True,
+    )
 
+    db_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("DB_ENABLED", "db_enabled"),
+    )
     pg_host: str | None = Field(default=None, alias="PGHOST")
     pg_port: int | None = Field(default=None, alias="PGPORT")
     pg_database: str | None = Field(default=None, alias="PGDATABASE")
@@ -120,7 +129,7 @@ class AppConfig(BaseSettings):
     def _parse_replay_bounds(cls, value: Any) -> datetime | None:
         return _parse_datetime(value)
 
-    @field_validator("deterministic", mode="before")
+    @field_validator("deterministic", "db_enabled", mode="before")
     @classmethod
     def _parse_bool(cls, value: Any) -> bool:
         if isinstance(value, bool):
@@ -131,6 +140,8 @@ class AppConfig(BaseSettings):
 
     @property
     def resolved_database_url(self) -> str:
+        if not self.db_enabled:
+            raise RuntimeError("Database usage disabled via configuration")
         if self.database_url:
             return self.database_url
         components = [self.pg_user, self.pg_password, self.pg_host, self.pg_port, self.pg_database]
@@ -158,20 +169,46 @@ class AppConfig(BaseSettings):
 
 
 @lru_cache(maxsize=1)
-def get_app_config() -> AppConfig:
-    """Return the cached application configuration derived from `.env`."""
+def _load_app_defaults() -> dict[str, Any]:
+    try:
+        doc = load_config("paper")
+    except FileNotFoundError:
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+    paper_doc = doc.get("paper")
+    if isinstance(paper_doc, dict) and "db_enabled" in paper_doc:
+        return {"db_enabled": paper_doc["db_enabled"]}
+    if "db_enabled" in doc:
+        return {"db_enabled": doc["db_enabled"]}
+    return {}
 
-    return AppConfig()
+
+@lru_cache(maxsize=1)
+def get_app_config() -> AppConfig:
+    """Return the cached application configuration derived from configs + env vars."""
+
+    defaults = _load_app_defaults()
+    return AppConfig(**defaults)
 
 
 class Settings(BaseSettings):
     """Composite application settings built from env vars + YAML profiles."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="allow")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="allow",
+        populate_by_name=True,
+    )
 
     venue_key: str = Field(default="binance_spot", alias="VENUE")
     symbol: str = Field(default=_DEFAULT_SYMBOL)
-    database_url: str = Field(default_factory=lambda: get_app_config().resolved_database_url, alias="DATABASE_URL")
+    database_url: str | None = Field(default=None, alias="DATABASE_URL")
+    db_enabled: bool = Field(
+        default_factory=lambda: get_app_config().db_enabled,
+        validation_alias=AliasChoices("DB_ENABLED", "db_enabled"),
+    )
     log_level: str = Field(default="INFO")
     venue_config: dict[str, Any] = Field(default_factory=dict)
     symbol_meta: dict[str, Any] = Field(default_factory=dict)
@@ -204,13 +241,20 @@ class Settings(BaseSettings):
             "symbol_meta": symbols_cfg[symbol_key],
             "paper": paper_cfg,
             "strategy": strategy_cfg,
-            "database_url": env_cfg.resolved_database_url,
+            "database_url": env_cfg.resolved_database_url if env_cfg.db_enabled else None,
+            "db_enabled": env_cfg.db_enabled,
         }
         return cls(**data)
 
     @property
     def database_dsn(self) -> str:
+        if not self.database_url:
+            raise RuntimeError("Database usage disabled; no DSN available")
         return ensure_async_driver(self.database_url)
+
+    @property
+    def database_enabled(self) -> bool:
+        return bool(self.db_enabled and self.database_url)
 
     @property
     def app(self) -> AppConfig:

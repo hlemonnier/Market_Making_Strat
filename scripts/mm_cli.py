@@ -7,6 +7,7 @@ import os
 import shlex
 import subprocess
 import sys
+import signal
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,16 +55,20 @@ from data.storage.repo import MarketDataRepository
 import yaml
 
 try:
+    from rich import box
     from rich.console import Console
-    from rich.table import Table
     from rich.panel import Panel
+    from rich.table import Table
     from rich.text import Text
+    from rich.theme import Theme
     RICH_AVAILABLE = True
 except ImportError:
     Console = None  # type: ignore[assignment]
     Table = None  # type: ignore[assignment]
     Panel = None  # type: ignore[assignment]
     Text = None  # type: ignore[assignment]
+    Theme = None  # type: ignore[assignment]
+    box = None  # type: ignore[assignment]
     RICH_AVAILABLE = False
 
 VENUE_DEFAULT = os.environ.get("VENUE", "binance_spot")
@@ -71,8 +76,24 @@ ROOT = Path(__file__).resolve().parents[1]
 AUTOCAL_DEFAULT = 900
 
 if RICH_AVAILABLE:
-    console = Console(highlight=False)
+    CHARM_THEME = Theme(  # type: ignore[operator]
+        {
+            "charm.title": "bold green",
+            "charm.subtitle": "green",
+            "charm.label": "#a0a0a0",
+            "charm.value": "white",
+            "charm.hint": "#6e6e6e",
+            "charm.info": "green",
+            "charm.success": "bold green",
+            "charm.warn": "yellow",
+            "charm.error": "bold red",
+            "charm.border": "#3b7f59",
+            "charm.step": "white",
+        }
+    )
+    console = Console(highlight=False, theme=CHARM_THEME)
 else:
+    CHARM_THEME = None
     console = None
 
 STATE: dict[str, Any] = {
@@ -80,6 +101,7 @@ STATE: dict[str, Any] = {
     "autocal_interval": AUTOCAL_DEFAULT,
     "recent_runs": [],
     "last_launch": None,
+    "db_enabled": get_app_config().db_enabled,
 }
 
 COMMAND_CATEGORIES: dict[str, str] = {
@@ -96,12 +118,117 @@ COMMAND_CATEGORIES: dict[str, str] = {
 app = typer.Typer(add_completion=False, help="Interactive launcher for MM workflows (Codex-style palette).")
 
 
+def _panel_box():
+    if not RICH_AVAILABLE or box is None:
+        return None
+    return box.ROUNDED
+
+
+def _render_session_snapshot(title: str = "Session") -> None:
+    default_symbol = STATE.get("default_symbol") or get_app_config().primary_symbol.upper()
+    autocal = STATE.get("autocal_interval", AUTOCAL_DEFAULT)
+    recent_count = len(STATE.get("recent_runs", []))
+    last = STATE.get("last_launch") or {}
+    db_active = bool(STATE.get("db_enabled", True))
+
+    if RICH_AVAILABLE and console is not None and Table is not None:
+        grid = Table.grid(expand=False, padding=(0, 2))
+        grid.add_column(style="charm.label", justify="right", ratio=1)
+        grid.add_column(style="charm.value", justify="left", ratio=2)
+        grid.add_row("Venue", VENUE_DEFAULT)
+        grid.add_row("Default symbol", str(default_symbol))
+        grid.add_row("DB active", "true" if db_active else "false")
+        grid.add_row("Autocal", f"{autocal}s")
+        if last:
+            summary = f"{last.get('mode', '-')} / {last.get('symbol', '-')}"
+            grid.add_row("Last launch", summary)
+        grid.add_row("Recent runs", str(recent_count))
+        panel = Panel(
+            grid,
+            title=Text(title, style="charm.subtitle") if Text is not None else title,
+            border_style="charm.border",
+            box=_panel_box(),
+        )
+        console.print(panel)
+        return
+
+    typer.echo(f"{title}:")
+    typer.echo(f"  venue: {VENUE_DEFAULT}")
+    typer.echo(f"  default symbol: {default_symbol}")
+    typer.echo(f"  db active: {'true' if db_active else 'false'}")
+    typer.echo(f"  autocal: {autocal}s")
+    if last:
+        typer.echo(f"  last launch: {last.get('mode', '-')}/{last.get('symbol', '-')}")
+    typer.echo(f"  recent runs: {recent_count}")
+
+
+def _log_step(message: str, *, icon: str = "▸", style: str = "charm.step") -> None:
+    if RICH_AVAILABLE and console is not None:
+        console.print(f"[{style}]{icon}[/] {message}")
+    else:
+        typer.echo(f"{icon} {message}")
+
+
+def _log_success(message: str) -> None:
+    _log_step(message, icon="✔", style="charm.success")
+
+
+def _log_warning(message: str) -> None:
+    _log_step(message, icon="!", style="charm.warn")
+
+
+def _log_error(message: str) -> None:
+    _log_step(message, icon="✖", style="charm.error")
+
+
+def _classify_process_line(line: str) -> tuple[str, str]:
+    normalized = line.lower()
+    if any(token in normalized for token in ("error", "traceback", "exception", "critical")):
+        return "✖", "charm.error"
+    if "warn" in normalized or "⚠" in normalized:
+        return "!", "charm.warn"
+    if "fill" in normalized or "filled" in normalized:
+        return "◎", "charm.success"
+    if "order" in normalized or "submit" in normalized:
+        return "↦", "charm.info"
+    if "started" in normalized or "launch" in normalized:
+        return "▹", "charm.info"
+    return "▹", "charm.step"
+
+
+def _emit_process_line(line: str) -> None:
+    stripped = line.rstrip()
+    if not stripped:
+        return
+    icon, style = _classify_process_line(stripped)
+    if RICH_AVAILABLE and console is not None and Text is not None:
+        text = Text()
+        text.append(icon, style=style)
+        text.append(" ")
+        line_style = style if style in {"charm.error", "charm.success", "charm.warn"} else "charm.value"
+        text.append(stripped, style=line_style)
+        console.print(text)
+    else:
+        typer.echo(f"{icon} {stripped}")
+
+
+def _missing_greenlet(exc: ModuleNotFoundError) -> bool:
+    name = getattr(exc, "name", "") or ""
+    return name == "greenlet" or "greenlet" in str(exc)
+
+
+def _notify_missing_greenlet(action: str) -> None:
+    tip = "Install it with `pip install greenlet` or `pip install .[dev]`."
+    _log_error(f"`greenlet` is required to {action}. {tip}")
+
+
 @dataclass(slots=True)
 class CommandSpec:
     name: str
     description: str
     handler: Callable[[Sequence[str]], None]
     aliases: tuple[str, ...] = ()
+    requires_db: bool = False
 
     def matches(self, token: str) -> bool:
         token = token.lower()
@@ -114,25 +241,31 @@ if PROMPT_TOOLKIT_AVAILABLE:
 
     class SlashCompleter(Completer):  # type: ignore[misc]
         def __init__(self, commands: Iterable[CommandSpec]) -> None:
-            self._entries: list[tuple[str, str]] = []
+            self._entries: list[tuple[str, str, bool]] = []
             for command in commands:
-                self._entries.append((command.name, command.description))
+                self._entries.append((command.name, command.description, command.requires_db))
                 for alias in command.aliases:
                     if alias.startswith("/"):
-                        self._entries.append((alias, command.description))
+                        self._entries.append((alias, command.description, command.requires_db))
 
         def get_completions(self, document, complete_event):  # type: ignore[override]
             text = document.text_before_cursor.lstrip()
             if not text.startswith("/"):
                 return
             word = document.get_word_before_cursor(WORD=True)
-            for cmd, description in self._entries:
+            db_active = bool(STATE.get("db_enabled", True))
+            for cmd, description, requires_db in self._entries:
                 if cmd.lower().startswith(word.lower()):
-                    yield Completion(cmd, start_position=-len(word), display=cmd, display_meta=description)
+                    disabled = requires_db and not db_active
+                    display = cmd if not disabled else f"{cmd} (disabled)"
+                    meta = description
+                    if disabled:
+                        meta = f"{description} — nécessite la DB (configs/paper.yml)"
+                    yield Completion(cmd, start_position=-len(word), display=display, display_meta=meta)
 
     PROMPT_STYLE = Style.from_dict({  # type: ignore[union-attr]
-        "prompt": "ansicyan bold",
-        "arrow": "ansicyan",
+        "prompt": "ansigreen",
+        "arrow": "ansigreen",
     })
     SESSION_KEY_BINDINGS = KeyBindings()
 
@@ -325,22 +458,28 @@ def _format_duration(start: datetime | None, end: datetime | None) -> str:
 
 def _print_banner() -> None:
     app_cfg = get_app_config()
-    if RICH_AVAILABLE and console is not None:
-        console.print(Panel.fit("mm-cli command palette [β]", style="bold cyan", border_style="cyan"))
-    else:
-        header = "┌────────────────────────────────────────────┐\n"
-        header += "│  mm-cli command palette (β)                │\n"
-        header += "└────────────────────────────────────────────┘"
-        typer.echo(header)
     STATE["default_symbol"] = STATE.get("default_symbol") or app_cfg.primary_symbol.upper()
-    message = f"Active venue: {VENUE_DEFAULT}   default symbol: {STATE['default_symbol']}\n"
-    message += (
-        "Type '/' then hit <TAB> to browse commands."
+    STATE["db_enabled"] = app_cfg.db_enabled
+    hint = (
+        "Type `/` then press Tab to browse commands."
         if PROMPT_TOOLKIT_AVAILABLE
-        else "Type commands like '/replay' or '/live'. Install 'prompt_toolkit' for autocompletion."
+        else "Type commands like `/replay` or `/live`. Install `prompt_toolkit` for autocompletion."
     )
-    typer.echo(message)
-    _print_status_line()
+    if RICH_AVAILABLE and console is not None:
+        heading = Panel.fit(
+            "[charm.title]mm-cli[/charm.title]\n[charm.hint]Command palette for market-making workflows[/charm.hint]",
+            border_style="charm.border",
+            box=_panel_box(),
+        )
+        console.print(heading)
+        console.print(Text(hint, style="charm.hint"))
+    else:
+        header = "┌──────────────────────────────┐\n"
+        header += "│  mm-cli command palette      │\n"
+        header += "└──────────────────────────────┘"
+        typer.echo(header)
+        typer.echo(hint)
+    _render_session_snapshot()
 
 
 def _run_subprocess(
@@ -355,48 +494,79 @@ def _run_subprocess(
         env.update(env_updates)
     if context:
         _show_launch_context(context)
-    typer.echo(f"→ launching: {' '.join(shlex.quote(arg) for arg in args)}")
+    command_label = " ".join(shlex.quote(arg) for arg in args)
+    _log_step(f"Launching `{command_label}`", icon="▸", style="charm.info")
     try:
-        result = subprocess.run(args, check=False, env=env)
-    except KeyboardInterrupt:
-        typer.echo("process interrupted by user")
-        _print_status_line()
+        proc = subprocess.Popen(
+            args,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+    except Exception as exc:
+        _log_error(f"Unable to launch subprocess: {exc}")
+        _render_session_snapshot()
         return
+
+    assert proc.stdout is not None
+    try:
+        for raw_line in proc.stdout:
+            _emit_process_line(raw_line.rstrip("\n"))
+    except KeyboardInterrupt:
+        _log_warning("Process interrupted by user. Sending SIGINT to child…")
+        try:
+            proc.send_signal(signal.SIGINT)
+        except Exception:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            _log_warning("Child unresponsive; killing.")
+            proc.kill()
+        _render_session_snapshot()
+        return
+    finally:
+        proc.stdout.close()
+
+    returncode = proc.wait()
+    result = subprocess.CompletedProcess(args=args, returncode=returncode)  # type: ignore[arg-type]
     if post_run is not None:
         try:
             post_run(result)
         except Exception as exc:  # pragma: no cover - defensive
-            typer.secho(f"Post-run hook failed: {exc}", fg="red")
-    typer.secho(f"Process exited with code {result.returncode}", fg="green" if result.returncode == 0 else "red")
-    _print_status_line()
-
-
-def _print_status_line() -> None:
-    last = STATE.get("last_launch") or {}
-    summary = f"last: {last.get('mode', '-')}/{last.get('symbol', '-') }"
-    text = (
-        f"Status | venue {VENUE_DEFAULT} | default {STATE.get('default_symbol', '-') }"
-        f" | autocal {STATE.get('autocal_interval', AUTOCAL_DEFAULT)}s | "
-        f"recent {len(STATE.get('recent_runs', []))} | {summary}"
-    )
-    if RICH_AVAILABLE and console is not None:
-        console.print(Text(text, style="cyan"))
+            _log_error(f"Post-run hook failed: {exc}")
+    if returncode == 0:
+        _log_success("Process exited cleanly.")
     else:
-        typer.secho(text, fg="cyan")
+        _log_error(f"Process exited with code {returncode}.")
+    _render_session_snapshot()
 
 
 def _show_launch_context(context: Mapping[str, Any]) -> None:
     STATE["last_launch"] = dict(context)
     if RICH_AVAILABLE and console is not None:
-        table = Table.grid(expand=False)
+        table = Table.grid(expand=False, padding=(0, 2))
+        table.add_column(style="charm.label", justify="right")
+        table.add_column(style="charm.value", justify="left")
         for key, value in context.items():
-            table.add_row(f"[bold]{key}[/bold]", str(value))
-        console.print(Panel(table, title="Launch", border_style="green"))
-    else:
-        typer.secho("┌ Launch", fg="green", bold=True)
-        for key, value in context.items():
-            typer.secho(f"│ {key}: {value}", fg="green")
-        typer.secho("└────────", fg="green", bold=True)
+            table.add_row(key, str(value))
+        console.print(
+            Panel(
+                table,
+                title=Text("Launch context", style="charm.subtitle") if Text is not None else "Launch context",
+                border_style="charm.border",
+                box=_panel_box(),
+            )
+        )
+        return
+
+    typer.echo("Launch context:")
+    for key, value in context.items():
+        typer.echo(f"  {key}: {value}")
 
 
 def _prompt_symbol(default_symbol: str) -> str:
@@ -491,15 +661,20 @@ def _prompt_autocal_interval_manual(default_interval: int = 900) -> int:
 
 def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
     if RICH_AVAILABLE and console is not None and Table is not None:
-        table = Table(title=None, header_style="bold", box=None)
+        table = Table(
+            title=None,
+            header_style="charm.title",
+            box=box.SIMPLE_HEAVY if box is not None else None,
+            show_lines=False,
+        )
         table.add_column("idx", justify="right", no_wrap=True)
-        table.add_column("symbol", justify="left")
-        table.add_column("mode", justify="left")
-        table.add_column("det", justify="center")
+        table.add_column("symbol", justify="left", style="charm.value")
+        table.add_column("mode", justify="left", style="charm.label")
+        table.add_column("det", justify="center", style="charm.label")
         table.add_column("start", justify="left")
         table.add_column("end", justify="left")
         table.add_column("duration", justify="left")
-        table.add_column("uuid", justify="left")
+        table.add_column("uuid", justify="left", style="charm.label")
         for idx, row in enumerate(rows, start=1):
             mode = (row.get("mode") or "-").upper()
             deterministic = "Y" if row.get("deterministic") else "N"
@@ -513,7 +688,14 @@ def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
                 _format_duration(row.get("started_at"), row.get("ended_at")),
                 str(row.get("run_uuid", "-")),
             )
-        console.print(table)
+        console.print(
+            Panel(
+                table,
+                title=Text(f"Runs ({len(rows)})", style="charm.subtitle") if Text is not None else f"Runs ({len(rows)})",
+                border_style="charm.border",
+                box=_panel_box(),
+            )
+        )
         return
 
     typer.echo(
@@ -609,6 +791,9 @@ def _maybe_warn_active_runs(symbol: str) -> bool:
     try:
         active = asyncio.run(_fetch_active_live_runs(symbol))
     except Exception as exc:
+        if isinstance(exc, ModuleNotFoundError) and _missing_greenlet(exc):
+            _notify_missing_greenlet("check active live runs")
+            return True
         typer.secho(f"Warning: unable to query active runs ({exc})", fg="yellow")
         return True
     if not active:
@@ -815,6 +1000,11 @@ def _handle_live(args: Sequence[str]) -> None:
     def _after(result):
         try:
             run = asyncio.run(_fetch_latest_run(symbol, "live"))
+        except ModuleNotFoundError as exc:
+            if _missing_greenlet(exc):
+                _notify_missing_greenlet("record latest live runs")
+                return
+            run = None
         except Exception:
             run = None
         if run:
@@ -865,6 +1055,11 @@ def _handle_live_cal(args: Sequence[str]) -> None:
     def _after(result):
         try:
             run = asyncio.run(_fetch_latest_run(symbol, "live"))
+        except ModuleNotFoundError as exc:
+            if _missing_greenlet(exc):
+                _notify_missing_greenlet("record latest live runs")
+                return
+            run = None
         except Exception:
             run = None
         if run:
@@ -890,7 +1085,13 @@ def _handle_replay(args: Sequence[str]) -> None:
     if args:
         symbol = args[0].upper()
     else:
-        symbols = asyncio.run(_fetch_symbols_with_runs())
+        try:
+            symbols = asyncio.run(_fetch_symbols_with_runs())
+        except ModuleNotFoundError as exc:
+            if _missing_greenlet(exc):
+                _notify_missing_greenlet("list symbols with recorded runs for `/replay`")
+                return
+            raise
         if not symbols:
             typer.echo("No live runs recorded yet; nothing to replay.")
             return
@@ -900,7 +1101,13 @@ def _handle_replay(args: Sequence[str]) -> None:
             return
         symbol = selected_symbol
     STATE["default_symbol"] = symbol.upper()
-    runs = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter="live"))
+    try:
+        runs = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter="live"))
+    except ModuleNotFoundError as exc:
+        if _missing_greenlet(exc):
+            _notify_missing_greenlet("fetch runs for `/replay`")
+            return
+        raise
     if not runs:
         typer.echo(f"No live runs found for {symbol}.")
         return
@@ -938,6 +1145,11 @@ def _handle_replay(args: Sequence[str]) -> None:
     def _after(result: subprocess.CompletedProcess[Any]) -> None:
         try:
             run = asyncio.run(_fetch_latest_run(symbol, "replay"))
+        except ModuleNotFoundError as exc:
+            if _missing_greenlet(exc):
+                _notify_missing_greenlet("record latest replay runs")
+                return
+            run = None
         except Exception:
             run = None
         if run:
@@ -966,7 +1178,13 @@ def _handle_replay(args: Sequence[str]) -> None:
 
 def _handle_runs(args: Sequence[str]) -> None:
     symbol = args[0] if args else None
-    rows = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter="live"))
+    try:
+        rows = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter="live"))
+    except ModuleNotFoundError as exc:
+        if _missing_greenlet(exc):
+            _notify_missing_greenlet("list runs (`/runs`)")
+            return
+        raise
     if not rows:
         typer.echo("No live runs recorded.")
         return
@@ -977,7 +1195,13 @@ def _handle_runs(args: Sequence[str]) -> None:
 
 def _handle_kpi(args: Sequence[str]) -> None:
     default_symbol = get_app_config().primary_symbol.upper()
-    symbols = asyncio.run(_fetch_symbols_with_runs(mode_filter=None))
+    try:
+        symbols = asyncio.run(_fetch_symbols_with_runs(mode_filter=None))
+    except ModuleNotFoundError as exc:
+        if _missing_greenlet(exc):
+            _notify_missing_greenlet("gather runs for `/kpi`")
+            return
+        raise
 
     symbol: str | None = None
     remaining: list[str] = []
@@ -1051,7 +1275,13 @@ def _handle_kpi(args: Sequence[str]) -> None:
             typer.echo(f"No runs found for {symbol}.")
         return
 
-    runs = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter=None, limit=25))
+    try:
+        runs = asyncio.run(_fetch_runs(symbol_filter=symbol, mode_filter=None, limit=25))
+    except ModuleNotFoundError as exc:
+        if _missing_greenlet(exc):
+            _notify_missing_greenlet("fetch runs for `/kpi`")
+            return
+        raise
     if not runs:
         typer.echo(f"No runs found for {symbol}.")
         return
@@ -1092,7 +1322,7 @@ def _handle_kpi(args: Sequence[str]) -> None:
     typer.echo()
     _render_kpi_summary(summary)
     STATE["last_launch"] = {"mode": "kpi", "symbol": symbol.upper(), "run_uuid": run_row.get('run_uuid')}
-    _print_status_line()
+    _render_session_snapshot()
 
 
 
@@ -1108,28 +1338,37 @@ def _handle_recent(_: Sequence[str]) -> None:
             typer.echo(f"  [{idx}] summary -> {summary_path}")
     typer.echo("Use /kpi <index> to open one of these runs directly.")
     STATE["last_launch"] = {"mode": "recent", "symbol": STATE.get("default_symbol", "-")}
-    _print_status_line()
+    _render_session_snapshot()
 
 
 def _handle_help(_: Sequence[str]) -> None:
+    db_active = bool(STATE.get("db_enabled", True))
     entries = []
     for spec in COMMANDS:
         aliases = ", ".join(alias for alias in spec.aliases if alias != spec.name)
         category = COMMAND_CATEGORIES.get(spec.name, "Misc")
-        entries.append((spec.name, category, spec.description, aliases))
+        disabled = spec.requires_db and not db_active
+        description = spec.description
+        if disabled:
+            description = f"{description} (désactivé - configs/paper.yml)"
+        entries.append((spec.name, category, description, aliases, disabled))
     if RICH_AVAILABLE and console is not None and Table is not None:
-        table = Table(title="Commands", header_style="bold cyan")
+        table_title = Text("Commands", style="charm.subtitle") if Text is not None else "Commands"
+        table = Table(title=table_title, header_style="charm.title", border_style="charm.border", box=_panel_box())
         table.add_column("Command")
         table.add_column("Category")
         table.add_column("Description")
         table.add_column("Aliases")
-        for name, category, desc, aliases in entries:
-            table.add_row(name, category, desc, aliases)
+        for name, category, desc, aliases, disabled in entries:
+            row_style = "charm.hint" if disabled else None
+            table.add_row(name, category, desc, aliases, style=row_style)
         console.print(table)
     else:
         typer.echo("Commands:")
-        for name, category, desc, aliases in entries:
+        for name, category, desc, aliases, disabled in entries:
             label = f"{name} ({aliases})" if aliases else name
+            if disabled:
+                label = f"{label} [disabled]"
             typer.echo(f"  {label:<20}  [{category}] {desc}")
 
 
@@ -1138,12 +1377,18 @@ def _handle_exit(_: Sequence[str]) -> None:
 
 
 COMMANDS: tuple[CommandSpec, ...] = (
-    CommandSpec("/live", "Start live paper loop", _handle_live, aliases=("live",)),
-    CommandSpec("/live-cal", "Live loop avec autocalibration", _handle_live_cal, aliases=("live-cal",)),
-    CommandSpec("/replay", "Replay a recorded window", _handle_replay, aliases=("replay",)),
-    CommandSpec("/runs", "List recent live runs", _handle_runs, aliases=("runs",)),
+    CommandSpec("/live", "Start live paper loop", _handle_live, aliases=("live",), requires_db=True),
+    CommandSpec(
+        "/live-cal",
+        "Live loop avec autocalibration",
+        _handle_live_cal,
+        aliases=("live-cal",),
+        requires_db=True,
+    ),
+    CommandSpec("/replay", "Replay a recorded window", _handle_replay, aliases=("replay",), requires_db=True),
+    CommandSpec("/runs", "List recent live runs", _handle_runs, aliases=("runs",), requires_db=True),
     CommandSpec("/recent", "Show recently completed runs", _handle_recent, aliases=("recent",)),
-    CommandSpec("/kpi", "Show KPI summary for a run", _handle_kpi, aliases=("kpi",)),
+    CommandSpec("/kpi", "Show KPI summary for a run", _handle_kpi, aliases=("kpi",), requires_db=True),
     CommandSpec("/help", "Show available commands", _handle_help, aliases=("help",)),
     CommandSpec("/exit", "Exit the palette", _handle_exit, aliases=("exit",)),
 )
@@ -1167,6 +1412,9 @@ def _dispatch(command_line: str) -> bool:
     spec = COMMAND_LOOKUP.get(command_token)
     if spec is None:
         typer.echo("Unknown command. Use /help or install prompt_toolkit for command palette.")
+        return True
+    if spec.requires_db and not STATE.get("db_enabled", True):
+        _log_error("Veuillez activer la DB dans configs/paper.yml (db_enabled: true) pour utiliser cette commande.")
         return True
     try:
         spec.handler(args)

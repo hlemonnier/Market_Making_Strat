@@ -9,12 +9,16 @@ AUTOCAL_INTERVAL ?= 600
 
 RUN_MM = PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
 
-.PHONY: install dev test test-ci lint fmt backfill ingest replay paper autocal live live-cal
+.PHONY: venv install dev test test-ci lint fmt backfill ingest replay paper autocal live live-cal cli mm-cli
 
-install:
+venv:
+	@test -d venv || python3 -m venv venv
+	$(PYTHON) -m pip install --upgrade pip setuptools wheel
+
+install: venv
 	$(PIP) install -e .
 
-dev:
+dev: venv
 	$(PIP) install -e .[dev]
 
 fmt:
@@ -52,3 +56,8 @@ live:
 live-cal:
 	@echo "Starting live strategy with auto-calibration every $(AUTOCAL_INTERVAL)s"
 	$(RUN_MM) --autocal-interval $(AUTOCAL_INTERVAL)
+
+cli: mm-cli
+
+mm-cli:
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.mm_cli

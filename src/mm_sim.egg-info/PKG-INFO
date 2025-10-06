@@ -12,6 +12,7 @@ Requires-Dist: httpx>=0.26
 Requires-Dist: websockets>=12.0
 Requires-Dist: sqlalchemy>=2.0
 Requires-Dist: sqlmodel>=0.0.14
+Requires-Dist: greenlet>=3.0
 Requires-Dist: alembic>=1.13
 Requires-Dist: asyncpg>=0.29
 Requires-Dist: aiosqlite>=0.19

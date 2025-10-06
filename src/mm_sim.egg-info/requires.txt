@@ -4,6 +4,7 @@ httpx>=0.26
 websockets>=12.0
 sqlalchemy>=2.0
 sqlmodel>=0.0.14
+greenlet>=3.0
 alembic>=1.13
 asyncpg>=0.29
 aiosqlite>=0.19

@@ -11,6 +11,24 @@ from pathlib import Path
 import signal
 from typing import Optional
 
+try:
+    from rich import box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+    from rich.theme import Theme
+
+    RICH_AVAILABLE = True
+except ImportError:  # pragma: no cover - optional dependency
+    Console = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+    Text = None  # type: ignore[assignment]
+    Theme = None  # type: ignore[assignment]
+    box = None  # type: ignore[assignment]
+    RICH_AVAILABLE = False
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC_PATH = ROOT / "src"
 if str(SRC_PATH) not in sys.path:
@@ -40,6 +58,26 @@ AvellanedaStoikovV1 = getattr(_as_module, "AvellanedaStoikovV1")
 load_strategy_config = getattr(_as_module, "load_strategy_config")
 
 app = typer.Typer(help="Run the AS strategy loop with the paper engine.")
+
+if RICH_AVAILABLE:
+    CHARM_THEME = Theme(
+        {
+            "charm.title": "bold green",
+            "charm.subtitle": "green",
+            "charm.label": "#a0a0a0",
+            "charm.value": "white",
+            "charm.hint": "#6e6e6e",
+            "charm.info": "green",
+            "charm.success": "bold green",
+            "charm.warn": "yellow",
+            "charm.error": "bold red",
+            "charm.border": "#3b7f59",
+        }
+    )
+    charm_console = Console(theme=CHARM_THEME, highlight=False, soft_wrap=True)
+else:
+    CHARM_THEME = None
+    charm_console = None
 
 
 def _parse_iso8601(value: str | None) -> Optional[datetime]:
@@ -251,60 +289,136 @@ def main(
                 total = snapshot.total
                 total_bps = "-" if total.bps is None else f"{total.bps:+.2f}"
                 total_bps_net = "-" if total.bps_net is None else f"{total.bps_net:+.2f}"
-                rows: list[str] = [
-                    (
-                        f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
-                        f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   "
-                        f"Fills:{snapshot.fills_total}   Bps:{total_bps}   BpsNet:{total_bps_net}"
-                    )
-                ]
-                if snapshot.per_symbol:
-                    headers = [
-                        "Symbol",
-                        "Pos",
-                        "Mid",
-                        "Cash",
-                        "Fees",
-                        "Unrl",
-                        "Total",
-                        "Bps",
-                        "BpsNet",
-                        "Fills",
+                rows: list[str] = []
+
+                if RICH_AVAILABLE and charm_console is not None and Table is not None and Panel is not None:
+                    summary = Table.grid(expand=False, padding=(0, 2))
+                    summary.add_column(style="charm.label", justify="right")
+                    summary.add_column(style="charm.value", justify="left")
+                    summary.add_row("PnL (net)", f"{total.total_pnl:+.2f}")
+                    summary.add_row("Realized", f"{total.cash:+.2f}")
+                    summary.add_row("Unrealized", f"{total.unrealised_pnl:+.2f}")
+                    summary.add_row("Fees", f"{total.fees_paid:.2f}")
+                    summary.add_row("Fills", str(snapshot.fills_total))
+                    summary.add_row("Bps", total_bps)
+                    summary.add_row("Bps net", total_bps_net)
+
+                    renderables = [
+                        Panel(
+                            summary,
+                            title=Text("Session Metrics", style="charm.subtitle") if Text is not None else "Session Metrics",
+                            border_style="charm.border",
+                            box=box.ROUNDED if box is not None else None,
+                        )
                     ]
-                    widths = [12, 12, 12, 14, 10, 12, 12, 10, 10, 8]
-                    top_border = "┌" + "┬".join("─" * w for w in widths) + "┐"
-                    header_line = "│" + "│".join(
-                        f"{headers[i]:^{widths[i]}}" for i in range(len(headers))
-                    ) + "│"
-                    mid_border = "├" + "┼".join("─" * w for w in widths) + "┤"
-                    bottom_border = "└" + "┴".join("─" * w for w in widths) + "┘"
-                    rows.append(top_border)
-                    rows.append(header_line)
-                    rows.append(mid_border)
-                    for row in snapshot.per_symbol:
-                        mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
-                        cols = [
-                            f"{row.symbol:<{widths[0]}}",
-                            f"{row.position:+{widths[1]}.4f}",
-                            f"{mid_str:>{widths[2]}}",
-                            f"{row.cash:+{widths[3]}.2f}",
-                            f"{row.fees_paid:>{widths[4]}.2f}",
-                            f"{row.unrealised_pnl:+{widths[5]}.2f}",
-                            f"{row.total_pnl:+{widths[6]}.2f}",
-                            (
-                                f"{row.bps:+{widths[7]}.2f}"
-                                if row.bps is not None
-                                else f"{'-':>{widths[7]}}"
-                            ),
-                            (
-                                f"{row.bps_net:+{widths[8]}.2f}"
-                                if row.bps_net is not None
-                                else f"{'-':>{widths[8]}}"
-                            ),
-                            f"{row.fills:>{widths[9]}}",
+
+                    if snapshot.per_symbol:
+                        symbol_table = Table(
+                            show_header=True,
+                            header_style="charm.label",
+                            style="charm.value",
+                            box=box.SIMPLE_HEAVY if box is not None else None,
+                            border_style="charm.border",
+                        )
+                        symbol_table.add_column("Symbol", justify="left")
+                        symbol_table.add_column("Position", justify="right")
+                        symbol_table.add_column("Mid", justify="right")
+                        symbol_table.add_column("Cash", justify="right")
+                        symbol_table.add_column("Fees", justify="right")
+                        symbol_table.add_column("Unrealized", justify="right")
+                        symbol_table.add_column("Total", justify="right")
+                        symbol_table.add_column("Bps", justify="right")
+                        symbol_table.add_column("Bps net", justify="right")
+                        symbol_table.add_column("Fills", justify="right")
+
+                        for row in snapshot.per_symbol:
+                            mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
+                            bps_str = "-" if row.bps is None else f"{row.bps:+.2f}"
+                            bps_net_str = "-" if row.bps_net is None else f"{row.bps_net:+.2f}"
+                            symbol_table.add_row(
+                                row.symbol,
+                                f"{row.position:+.4f}",
+                                mid_str,
+                                f"{row.cash:+.2f}",
+                                f"{row.fees_paid:.2f}",
+                                f"{row.unrealised_pnl:+.2f}",
+                                f"{row.total_pnl:+.2f}",
+                                bps_str,
+                                bps_net_str,
+                                str(row.fills),
+                            )
+
+                        renderables.append(
+                            Panel(
+                                symbol_table,
+                                title=Text("Symbols", style="charm.subtitle") if Text is not None else "Symbols",
+                                border_style="charm.border",
+                                box=box.ROUNDED if box is not None else None,
+                            )
+                        )
+
+                    with charm_console.capture() as capture:
+                        for renderable in renderables:
+                            charm_console.print(renderable)
+                    captured = capture.get().rstrip("\n")
+                    if captured:
+                        rows.extend(captured.split("\n"))
+                else:
+                    rows.append(
+                        (
+                            f"PnL(net) {total.total_pnl:+.2f}   Real:{total.cash:+.2f}   "
+                            f"Unrl:{total.unrealised_pnl:+.2f}   Fees:{total.fees_paid:.2f}   "
+                            f"Fills:{snapshot.fills_total}   Bps:{total_bps}   BpsNet:{total_bps_net}"
+                        )
+                    )
+                    if snapshot.per_symbol:
+                        headers = [
+                            "Symbol",
+                            "Pos",
+                            "Mid",
+                            "Cash",
+                            "Fees",
+                            "Unrl",
+                            "Total",
+                            "Bps",
+                            "BpsNet",
+                            "Fills",
                         ]
-                        rows.append("│" + "│".join(cols) + "│")
-                    rows.append(bottom_border)
+                        widths = [12, 12, 12, 14, 10, 12, 12, 10, 10, 8]
+                        top_border = "┌" + "┬".join("─" * w for w in widths) + "┐"
+                        header_line = "│" + "│".join(
+                            f"{headers[i]:^{widths[i]}}" for i in range(len(headers))
+                        ) + "│"
+                        mid_border = "├" + "┼".join("─" * w for w in widths) + "┤"
+                        bottom_border = "└" + "┴".join("─" * w for w in widths) + "┘"
+                        rows.append(top_border)
+                        rows.append(header_line)
+                        rows.append(mid_border)
+                        for row in snapshot.per_symbol:
+                            mid_str = "-" if row.last_mid is None else f"{row.last_mid:.2f}"
+                            cols = [
+                                f"{row.symbol:<{widths[0]}}",
+                                f"{row.position:+{widths[1]}.4f}",
+                                f"{mid_str:>{widths[2]}}",
+                                f"{row.cash:+{widths[3]}.2f}",
+                                f"{row.fees_paid:>{widths[4]}.2f}",
+                                f"{row.unrealised_pnl:+{widths[5]}.2f}",
+                                f"{row.total_pnl:+{widths[6]}.2f}",
+                                (
+                                    f"{row.bps:+{widths[7]}.2f}"
+                                    if row.bps is not None
+                                    else f"{'-':>{widths[7]}}"
+                                ),
+                                (
+                                    f"{row.bps_net:+{widths[8]}.2f}"
+                                    if row.bps_net is not None
+                                    else f"{'-':>{widths[8]}}"
+                                ),
+                                f"{row.fills:>{widths[9]}}",
+                            ]
+                            rows.append("│" + "│".join(cols) + "│")
+                        rows.append(bottom_border)
+
                 rows.extend(["", "", "Logs:"])
                 rows.extend(list(log_buffer))
                 return rows
