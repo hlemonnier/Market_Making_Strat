@@ -196,6 +196,16 @@ def _classify_process_line(line: str) -> tuple[str, str]:
     return "▹", "charm.step"
 
 
+def _is_screen_block_line(text: str) -> bool:
+    if not text:
+        return False
+    if text.startswith("\033["):
+        return True
+    if text.startswith(("PnL(net)", "┌", "│", "├", "└", "Logs:")):
+        return True
+    return False
+
+
 def _emit_process_line(line: str) -> None:
     stripped = line.rstrip()
     if not stripped:
@@ -203,6 +213,12 @@ def _emit_process_line(line: str) -> None:
             console.print()
         else:
             typer.echo()
+        return
+    if _is_screen_block_line(stripped):
+        if RICH_AVAILABLE and console is not None:
+            console.print(stripped, markup=False, highlight=False)
+        else:
+            typer.echo(stripped)
         return
     icon, style = _classify_process_line(stripped)
     if RICH_AVAILABLE and console is not None and Text is not None:
@@ -496,6 +512,7 @@ def _run_subprocess(
     env = os.environ.copy()
     if env_updates:
         env.update(env_updates)
+    env.setdefault("MM_FORCE_TTY", "1")
     if context:
         _show_launch_context(context)
     command_label = " ".join(shlex.quote(arg) for arg in args)

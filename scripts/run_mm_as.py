@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from collections import deque
 from contextlib import suppress
@@ -294,7 +295,13 @@ def main(
 
 
         async def _pnl_printer() -> None:
-            is_tty = sys.stdout.isatty()
+            force_tty = os.environ.get("MM_FORCE_TTY", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+            use_live_display = sys.stdout.isatty() or force_tty
             prev_summary: str | None = None
             prev_table_sig: str | None = None
             prev_logs_len = 0
@@ -357,11 +364,11 @@ def main(
                 logs = list(log_buffer)
                 return summary, table_lines, logs
 
-            clear_prefix = "\033[2J\033[H" if is_tty else ""
+            clear_prefix = "\033[2J\033[H" if use_live_display else ""
 
             def emit(summary: str, table_lines: list[str], logs: list[str]) -> None:
                 nonlocal prev_summary, prev_table_sig, prev_logs_len
-                if is_tty:
+                if use_live_display:
                     if clear_prefix:
                         sys.stdout.write(clear_prefix)
                     lines = [summary, "", *table_lines, "", "Logs:", *logs]

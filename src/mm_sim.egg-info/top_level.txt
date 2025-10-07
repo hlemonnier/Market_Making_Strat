@@ -5,7 +5,6 @@ core
 data
 oms
 replay
-risk
 simulator
 strategy
 tests
