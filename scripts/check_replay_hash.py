@@ -1,4 +1,5 @@
 """Verify deterministic replay outputs by hashing KPI artefacts."""
+
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +9,6 @@ from pathlib import Path
 from typing import Dict
 
 import typer
-
 
 DEFAULT_BASELINE = Path("configs/baselines/nightly_replay.json")
 

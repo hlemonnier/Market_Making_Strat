@@ -1,4 +1,5 @@
 """Volatility estimation routines."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -25,7 +26,7 @@ class EWMAVolatility:
             ema += weight * value
         mean = ema / weight_sum if weight_sum else 0.0
         variance = sum(((p - mean) ** 2) for p in self.history) / len(self.history)
-        return variance ** 0.5
+        return variance**0.5
 
 
 __all__ = ["EWMAVolatility"]

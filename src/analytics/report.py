@@ -1,11 +1,11 @@
 """Utilities to render HTML KPI reports from run artefacts."""
+
 from __future__ import annotations
 
-import base64
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 
 def _iso(ts: datetime | str | None) -> str | None:
@@ -32,14 +32,12 @@ def _parse_ts(value: object) -> datetime | None:
         return None
 
 
-def _build_timeseries(fills: Iterable[Mapping[str, object]]) -> dict[str, list]:
+def _build_timeseries(fills: Iterable[Mapping[str, Any]]) -> dict[str, list]:
     entries: list[tuple[datetime, float, float, float]] = []
     cash = 0.0
     inventory = 0.0
-    for row in sorted(fills, key=lambda item: item.get("ts")):
-        ts_dt = _parse_ts(row.get("ts"))
-        if ts_dt is None:
-            continue
+    dated = [(ts, row) for row in fills if (ts := _parse_ts(row.get("ts"))) is not None]
+    for ts_dt, row in sorted(dated, key=lambda pair: pair[0].timestamp()):
         qty = float(row.get("qty", 0.0))
         price = float(row.get("px", 0.0))
         fee = float(row.get("fee", 0.0))
@@ -61,13 +59,15 @@ def _build_timeseries(fills: Iterable[Mapping[str, object]]) -> dict[str, list]:
     }
 
 
-def _build_ttf_samples(exposures: Iterable[Mapping[str, object]]) -> list[float]:
+def _build_ttf_samples(exposures: Iterable[Mapping[str, Any]]) -> list[float]:
     samples: list[float] = []
     for row in exposures:
         fills_cnt = int(row.get("fills_cnt", 0))
         if fills_cnt <= 0:
             continue
         time_exposed = row.get("time_exposed")
+        if time_exposed is None:
+            continue
         try:
             samples.append(float(time_exposed))
         except (TypeError, ValueError):
@@ -75,22 +75,25 @@ def _build_ttf_samples(exposures: Iterable[Mapping[str, object]]) -> list[float]
     return samples
 
 
+def _section(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
 def render_html_report(
     *,
-    summary: Mapping[str, object],
-    fills: Iterable[Mapping[str, object]],
-    exposures: Iterable[Mapping[str, object]],
+    summary: Mapping[str, Any],
+    fills: Iterable[Mapping[str, Any]],
+    exposures: Iterable[Mapping[str, Any]],
     output_path: Path,
 ) -> None:
     timeseries = _build_timeseries(fills)
     ttf_samples = _build_ttf_samples(exposures)
-    strategy = summary.get("strategy", {}) if isinstance(summary.get("strategy"), Mapping) else {}
-    pnl_section = summary.get("pnl", {}) if isinstance(summary.get("pnl"), Mapping) else {}
-    market = summary.get("market", {}) if isinstance(summary.get("market"), Mapping) else {}
-    latency = summary.get("latency_engine_hazard", {}) if isinstance(summary.get("latency_engine_hazard"), Mapping) else {}
-    hazard = latency.get("hazard", {}) if isinstance(latency.get("hazard"), Mapping) else {}
-
-    fill_ratio_by_delta = strategy.get("fill_ratio_by_delta", {}) if isinstance(strategy.get("fill_ratio_by_delta"), Mapping) else {}
+    strategy = _section(summary.get("strategy"))
+    pnl_section = _section(summary.get("pnl"))
+    market = _section(summary.get("market"))
+    latency = _section(summary.get("latency_engine_hazard"))
+    hazard = _section(latency.get("hazard"))
+    fill_ratio_by_delta = _section(strategy.get("fill_ratio_by_delta"))
     fr_labels = list(fill_ratio_by_delta.keys())
     fr_values = [fill_ratio_by_delta[label] for label in fr_labels]
 

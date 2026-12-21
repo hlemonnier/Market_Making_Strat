@@ -1,4 +1,5 @@
 """Binance WebSocket streaming client producing market data events and persisting batches."""
+
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +16,7 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 from core.config import Settings
 from core.eventbus import EventBus
-from core.types import EventType, MarketDataEvent
+from core.types import EventType, MarketDataEvent, MarketMessage
 from data.binance.schemas import (
     AggTradePayload,
     BookTickerPayload,
@@ -42,7 +43,7 @@ class BinanceWebSocketStream:
         *,
         settings: Settings,
         symbols: Sequence[str],
-        bus: EventBus[MarketDataEvent],
+        bus: EventBus[MarketMessage],
         repo: MarketDataRepository | None = None,
         batch_size: int = 500,
         flush_interval: float = 1.0,
@@ -65,8 +66,12 @@ class BinanceWebSocketStream:
 
         venue_cfg = settings.venue_config or {}
         ws_cfg = venue_cfg.get("ws", {})
-        self._ws_base_url: str = ws_cfg.get("base_url", "wss://stream.binance.com:9443/stream").rstrip("/")
-        self._ws_stream_templates: list[str] = [str(item) for item in ws_cfg.get("streams", ["bookTicker"])]
+        self._ws_base_url: str = ws_cfg.get(
+            "base_url", "wss://stream.binance.com:9443/stream"
+        ).rstrip("/")
+        self._ws_stream_templates: list[str] = [
+            str(item) for item in ws_cfg.get("streams", ["bookTicker"])
+        ]
         self._ws_multiplex: bool = bool(ws_cfg.get("multiplex", True))
         self._ping_interval = float(ws_cfg.get("ping_interval_sec", 15))
         ws_verify_ssl = bool(ws_cfg.get("verify_ssl", True))
@@ -91,7 +96,9 @@ class BinanceWebSocketStream:
         self._rest_depth_limit = int(depth_cfg.get("limit", 0) or 0)
         self._rest_client: httpx.AsyncClient | None = None
         if self._use_rest:
-            base_url = rest_cfg.get("base_url", venue_cfg.get("api_base", "https://api.binance.com"))
+            base_url = rest_cfg.get(
+                "base_url", venue_cfg.get("api_base", "https://api.binance.com")
+            )
             rest_verify_ssl = rest_cfg.get("verify_ssl", True)
             rest_cafile = rest_cfg.get("cafile")
             if not rest_verify_ssl:
@@ -128,7 +135,9 @@ class BinanceWebSocketStream:
 
         for symbol in self.symbols:
             try:
-                snapshot = await self._fetch_depth_snapshot(symbol, limit=self._rest_depth_limit or 5000)
+                snapshot = await self._fetch_depth_snapshot(
+                    symbol, limit=self._rest_depth_limit or 5000
+                )
             except httpx.HTTPError as exc:  # pragma: no cover - operational log
                 LOGGER.warning("Failed to fetch depth snapshot for %s: %s", symbol, exc)
                 continue
@@ -316,6 +325,7 @@ class BinanceWebSocketStream:
         await self.bus.publish(f"md.depth.diff.{model.symbol.upper()}", message)
 
     async def _handle_trade(self, payload: dict[str, Any]) -> None:
+        model: TradePayload | AggTradePayload
         if payload.get("e") == "aggTrade":
             model = AggTradePayload.model_validate(payload)
             ts_event = datetime.fromtimestamp(model.trade_time / 1000, tz=timezone.utc)
@@ -400,14 +410,26 @@ class BinanceWebSocketStream:
             return {}
         info = symbols[0]
         return {
-            "lot_size": _extract_filter(info, "LOT_SIZE", "stepSize", default=self.settings.symbol_meta.get("lot_size", 0.0)),
-            "tick_size": _extract_filter(info, "PRICE_FILTER", "tickSize", default=self.settings.symbol_meta.get("tick_size", 0.0)),
-            "min_notional": _extract_filter(info, "MIN_NOTIONAL", "minNotional", default=self.settings.symbol_meta.get("min_notional", 0.0)),
+            "lot_size": _extract_filter(
+                info, "LOT_SIZE", "stepSize", default=self.settings.symbol_meta.get("lot_size", 0.0)
+            ),
+            "tick_size": _extract_filter(
+                info,
+                "PRICE_FILTER",
+                "tickSize",
+                default=self.settings.symbol_meta.get("tick_size", 0.0),
+            ),
+            "min_notional": _extract_filter(
+                info,
+                "MIN_NOTIONAL",
+                "minNotional",
+                default=self.settings.symbol_meta.get("min_notional", 0.0),
+            ),
         }
 
     async def _fetch_depth_snapshot(self, symbol: str, *, limit: int) -> dict[str, Any]:
         assert self._rest_client is not None
-        params = {"symbol": symbol.upper(), "limit": limit}
+        params: dict[str, str | int] = {"symbol": symbol.upper(), "limit": limit}
         response = await self._rest_client.get("/api/v3/depth", params=params)
         response.raise_for_status()
         return response.json()

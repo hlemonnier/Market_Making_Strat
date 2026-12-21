@@ -1,4 +1,5 @@
 """Inventory tracking and kill-switch logic."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -121,7 +122,10 @@ class InventoryManager:
             triggers.append("sigma")
 
         drawdown_threshold = -abs(self.kill_switch_cfg.max_drawdown_usd)
-        if self._current_drawdown <= drawdown_threshold or self._current_drawdown <= adv.drawdown_usd:
+        if (
+            self._current_drawdown <= drawdown_threshold
+            or self._current_drawdown <= adv.drawdown_usd
+        ):
             triggers.append("drawdown")
 
         cancels_per_min = self._cancels_per_min(now)

@@ -1,4 +1,5 @@
 """Quick CLI to scan KPI runs and print aggregate stats."""
+
 from __future__ import annotations
 
 import argparse
@@ -6,7 +7,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 KPI_DIR = ROOT / "logs" / "kpi"
@@ -43,7 +44,11 @@ def _load_runs(limit: int | None) -> list[RunInfo]:
         quality = summary.get("quality", {})
         started_at = meta.get("started_at")
         try:
-            started_dt = datetime.fromisoformat(started_at.replace("Z", "+00:00")) if isinstance(started_at, str) else datetime.min
+            started_dt = (
+                datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+                if isinstance(started_at, str)
+                else datetime.min
+            )
         except Exception:
             started_dt = datetime.min
         runs.append(
@@ -65,7 +70,9 @@ def _load_runs(limit: int | None) -> list[RunInfo]:
 
 
 def _format_row(info: RunInfo) -> str:
-    timestamp = info.started_at.strftime("%Y-%m-%d %H:%M:%S") if info.started_at != datetime.min else "-"
+    timestamp = (
+        info.started_at.strftime("%Y-%m-%d %H:%M:%S") if info.started_at != datetime.min else "-"
+    )
     return (
         f"{timestamp}  {info.symbol:<10} {info.mode:<6} "
         f"PNL {info.pnl_net:>10.2f}  maker% {info.maker_share:>6.2f}  "
@@ -76,7 +83,9 @@ def _format_row(info: RunInfo) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="List KPI runs stored under logs/kpi/")
     parser.add_argument("--limit", type=int, default=20, help="Maximum number of runs to show")
-    parser.add_argument("--status", choices=["PASS", "WARN", "FAIL", "all"], default="all", help="Filter by status")
+    parser.add_argument(
+        "--status", choices=["PASS", "WARN", "FAIL", "all"], default="all", help="Filter by status"
+    )
     args = parser.parse_args(argv)
 
     runs = _load_runs(args.limit)

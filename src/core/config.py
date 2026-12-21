@@ -1,4 +1,5 @@
 """Configuration helpers for the mm-sim project."""
+
 from __future__ import annotations
 
 import os
@@ -15,13 +16,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = PROJECT_ROOT / "configs"
 _DEFAULT_SYMBOL = "BTCUSDC"
 
+
 @lru_cache(maxsize=32)
 def load_config(name: str) -> dict[str, Any]:
     """Load a YAML document from the shared configuration directory."""
 
     file_name = f"{name}.yml"
     return _load_yaml(CONFIG_DIR / file_name)
-
 
 
 def _load_yaml(path: Path) -> dict[str, Any]:

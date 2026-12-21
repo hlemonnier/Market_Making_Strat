@@ -3,7 +3,7 @@ Name: mm-sim
 Version: 0.1.0
 Summary: Market making simulator and research toolkit
 Author-email: Your Name <you@example.com>
-License: MIT
+License-Expression: MIT
 Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 Requires-Dist: pydantic>=2.6
@@ -21,14 +21,16 @@ Requires-Dist: pyarrow>=15.0
 Requires-Dist: numpy>=1.26
 Requires-Dist: scipy>=1.12
 Requires-Dist: pandas>=2.2
-Requires-Dist: typer[all]>=0.9
+Requires-Dist: typer>=0.12
+Requires-Dist: pyyaml>=6.0
 Requires-Dist: loguru>=0.7
 Provides-Extra: dev
 Requires-Dist: pytest>=8.0; extra == "dev"
-Requires-Dist: pytest-asyncio>=0.23; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.24; extra == "dev"
 Requires-Dist: pytest-cov>=4.1; extra == "dev"
 Requires-Dist: pytest-mock>=3.12; extra == "dev"
 Requires-Dist: mypy>=1.8; extra == "dev"
+Requires-Dist: types-PyYAML>=6.0; extra == "dev"
 Requires-Dist: ruff>=0.2; extra == "dev"
 Requires-Dist: black>=24.2; extra == "dev"
 Requires-Dist: isort>=5.13; extra == "dev"

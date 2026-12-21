@@ -1,4 +1,5 @@
 """Sources used by the replayer."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -16,7 +17,7 @@ class ReplaySource(ABC):
         self.symbol = symbol
 
     @abstractmethod
-    async def stream(self) -> AsyncIterator[MarketDataEvent]:  # pragma: no cover - interface
+    def stream(self) -> AsyncIterator[MarketDataEvent]:  # pragma: no cover - interface
         ...
 
 

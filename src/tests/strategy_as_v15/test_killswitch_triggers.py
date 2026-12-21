@@ -1,11 +1,13 @@
 """Exercise advanced kill-switch triggers for strategy V1.5."""
+
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 import importlib
+from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from core.types import Fill, OrderSide
+from tests.strategy_contracts import Inventory
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 inventory_mod = importlib.import_module("strategy.as.inventory")
@@ -15,7 +17,7 @@ InventoryManager = inventory_mod.InventoryManager
 KillSwitchConfig = inventory_mod.KillSwitchConfig
 
 
-def _make_manager() -> InventoryManager:
+def _make_manager() -> Inventory:
     base = KillSwitchConfig(max_drawdown_usd=1_000_000.0, max_sigma_p99=1.0, max_cancels_per_min=3)
     adv = KillSwitchV15Config.from_mapping(
         {
@@ -30,7 +32,7 @@ def _make_manager() -> InventoryManager:
     return InventoryManager(qmax=1.0, kill_switch=base, advanced=adv)
 
 
-def _fill(liquidity: str, *, ts: datetime) -> Fill:
+def _fill(liquidity: Literal["maker", "taker"], *, ts: datetime) -> Fill:
     return Fill(
         order_id="order",
         symbol="BTCUSDC",

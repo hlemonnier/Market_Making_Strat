@@ -1,10 +1,11 @@
 """Typed domain primitives shared across packages."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Literal, Optional
+from typing import Literal, Mapping, Optional
 
 
 class EventType(str, Enum):
@@ -24,6 +25,10 @@ class MarketDataEvent:
     ts_event: datetime
     ts_ingest: datetime
     payload: dict[str, object] = field(default_factory=dict)
+
+
+# The market_data topic carries events, while md.* topics carry raw records.
+MarketMessage = MarketDataEvent | Mapping[str, object]
 
 
 class OrderSide(str, Enum):
@@ -61,9 +66,11 @@ class Order:
     ts_created: datetime
     status: OrderStatus = OrderStatus.NEW
     quantity_filled: float = 0.0
-    tif: Literal["DAY", "IOC", "FOK"] = "DAY"
+    # Time-in-force codes come from the venue policy enforced by OrderManager.
+    tif: str = "DAY"
     stop_price: float | None = None
-    trigger_side: Literal["bid", "ask"] | None = None
+    # Configured by the venue. L2 also accepts last-trade stops.
+    trigger_side: str | None = None
     ts_triggered: datetime | None = None
     ttl_ms: float | None = None
     run_id: str | None = None
@@ -140,6 +147,7 @@ class CancelRequest:
 __all__ = [
     "EventType",
     "MarketDataEvent",
+    "MarketMessage",
     "OrderSide",
     "OrderType",
     "OrderStatus",

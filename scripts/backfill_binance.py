@@ -1,4 +1,5 @@
 """Command line interface for historical backfill from Binance REST endpoints."""
+
 from __future__ import annotations
 
 import asyncio

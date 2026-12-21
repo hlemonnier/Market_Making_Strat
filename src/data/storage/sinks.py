@@ -1,4 +1,5 @@
 """Convenience listeners that persist bus events into storage."""
+
 from __future__ import annotations
 
 import logging

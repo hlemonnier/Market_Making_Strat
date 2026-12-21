@@ -6,7 +6,7 @@ from core.config import Settings
 from core.eventbus import EventBus
 from core.types import Fill, Order, OrderSide, OrderStatus, OrderType
 from simulator.l2_engine import L2Engine
-from simulator.queue_model.hazard import HazardQueueModel, HazardFillEvent
+from simulator.queue_model.hazard import HazardFillEvent, HazardQueueModel
 from simulator.rules import PaperRules
 
 
@@ -32,7 +32,9 @@ def _make_engine(bids, asks) -> tuple[L2Engine, list[Fill]]:
 
 
 @pytest.mark.asyncio
-async def test_hazard_generates_partial_fill_and_tracks_residual(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_hazard_generates_partial_fill_and_tracks_residual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     engine, fills = _make_engine(
         bids=[(99.9, 3.0), (99.8, 4.0)],
         asks=[(100.1, 2.0), (100.2, 3.0)],
@@ -113,8 +115,14 @@ async def test_hazard_rates_slow_down_when_spread_widens(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(HazardQueueModel, "_sample_poisson", identity)
 
-    tight_actions = tight_engine._queue_model.advance(ts=ts + timedelta(milliseconds=50), book=tight_engine.book)
-    wide_actions = wide_engine._queue_model.advance(ts=ts + timedelta(milliseconds=50), book=wide_engine.book)
+    assert tight_engine._queue_model is not None
+    assert wide_engine._queue_model is not None
+    tight_actions = tight_engine._queue_model.advance(
+        ts=ts + timedelta(milliseconds=50), book=tight_engine.book
+    )
+    wide_actions = wide_engine._queue_model.advance(
+        ts=ts + timedelta(milliseconds=50), book=wide_engine.book
+    )
 
     tight_fills = [act for act in tight_actions if isinstance(act, HazardFillEvent)]
     wide_fills = [act for act in wide_actions if isinstance(act, HazardFillEvent)]

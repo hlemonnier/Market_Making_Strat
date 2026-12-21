@@ -1,11 +1,13 @@
 """Ensure microstructure skew shifts reservation in the expected direction."""
+
 from __future__ import annotations
 
-from dataclasses import replace
+import importlib
 from types import SimpleNamespace
 
-import importlib
 import pytest
+
+from tests.strategy_contracts import SkewController, SkewParameters, Snapshot
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 controller_mod = importlib.import_module("strategy.as.controller")
@@ -18,7 +20,7 @@ FeatureSnapshot = features_mod.FeatureSnapshot
 QuoteConfig = quoting_mod.QuoteConfig
 
 
-def _make_controller(skew_cfg: SkewConfig) -> AvellanedaStoikovV1:
+def _make_controller(skew_cfg: SkewParameters) -> SkewController:
     ctrl = AvellanedaStoikovV1.__new__(AvellanedaStoikovV1)
     ctrl.tick_size = 0.01
     ctrl.quote_config = QuoteConfig(
@@ -32,8 +34,8 @@ def _make_controller(skew_cfg: SkewConfig) -> AvellanedaStoikovV1:
     return ctrl
 
 
-def _snapshot(**overrides: object) -> FeatureSnapshot:
-    defaults = dict(
+def _snapshot(**overrides: object) -> Snapshot:
+    defaults: dict[str, object] = dict(
         mid=100.0,
         prev_mid=100.0,
         bid=99.9,
@@ -68,12 +70,16 @@ def test_ofi_and_imbalance_shift_reservation_symmetrically() -> None:
     reservation = 100.0
 
     bullish_snapshot = _snapshot(ofi_0p5=1.0, imbalance=0.8)
-    shifted_up = controller._apply_microstructure_skew(reservation=reservation, snapshot=bullish_snapshot)
+    shifted_up = controller._apply_microstructure_skew(
+        reservation=reservation, snapshot=bullish_snapshot
+    )
     bullish_shift = shifted_up - reservation
     assert bullish_shift > 0
 
-    bearish_snapshot = replace(bullish_snapshot, ofi_0p5=-1.0, imbalance=0.2)
-    shifted_down = controller._apply_microstructure_skew(reservation=reservation, snapshot=bearish_snapshot)
+    bearish_snapshot = _snapshot(ofi_0p5=-1.0, imbalance=0.2)
+    shifted_down = controller._apply_microstructure_skew(
+        reservation=reservation, snapshot=bearish_snapshot
+    )
     bearish_shift = shifted_down - reservation
     assert bearish_shift < 0
     assert pytest.approx(bearish_shift, abs=1e-9) == -bullish_shift

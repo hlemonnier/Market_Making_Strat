@@ -1,4 +1,5 @@
 """Runtime helpers to manage session lifecycle and metadata."""
+
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from core.config import AppConfig, Settings, PROJECT_ROOT
+from core.config import PROJECT_ROOT, AppConfig, Settings
 from data.storage.repo import MarketDataRepository
 
 

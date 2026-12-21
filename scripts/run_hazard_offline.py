@@ -1,23 +1,17 @@
 """Offline calibration pipeline for the hazard queue model."""
+
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from pathlib import Path
-import sys
 from typing import Dict
 
 import typer
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC_PATH = ROOT / "src"
-if str(SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(SRC_PATH))
-
-from core.config import Settings
 from calibration.dataset_builder import HazardDatasetBuilder
-from calibration.hazard_fit import HazardFitter
 from calibration.hazard_eval import HazardEvaluator
+from calibration.hazard_fit import HazardFitter
+from core.config import Settings
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 
@@ -114,7 +108,9 @@ async def run_pipeline(
 @app.command()
 def main(
     symbol: str = typer.Option(..., help="Trading symbol"),
-    mode: str = typer.Option("fit", help="Pipeline mode", case_sensitive=False, rich_help_panel="Modes"),
+    mode: str = typer.Option(
+        "fit", help="Pipeline mode", case_sensitive=False, rich_help_panel="Modes"
+    ),
     start: str = typer.Option(..., "--from", help="Start time ISO8601 (UTC)"),
     end: str = typer.Option(..., "--to", help="End time ISO8601 (UTC)"),
     dt_ms: int = typer.Option(None, help="Sampling window in milliseconds"),

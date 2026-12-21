@@ -1,4 +1,5 @@
 """Avellaneda–Stoikov V1 controller."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +9,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import yaml
 
@@ -24,9 +25,14 @@ from .config_v15 import V15Config
 from .exposures import ExposureLogger
 from .features import FeatureExtractor, FeatureSnapshot
 from .inventory import InventoryManager, KillSwitchConfig
-from .quoting import QuoteCandidate, QuoteConfig, make_quote_candidates, optimal_half_spread, reservation_price
+from .quoting import (
+    QuoteCandidate,
+    QuoteConfig,
+    make_quote_candidates,
+    optimal_half_spread,
+    reservation_price,
+)
 from .router import QuoteRouter
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -111,11 +117,17 @@ class AvellanedaStoikovV1:
 
         taker_fee_cfg = fees_cfg.get("taker_bps")
         maker_fee_cfg = fees_cfg.get("maker_bps")
-        self.taker_fee_bps = float(taker_fee_cfg if taker_fee_cfg is not None else self.rules.taker_fee_bps)
-        self.maker_fee_bps = float(maker_fee_cfg if maker_fee_cfg is not None else self.rules.maker_fee_bps)
+        self.taker_fee_bps = float(
+            taker_fee_cfg if taker_fee_cfg is not None else self.rules.taker_fee_bps
+        )
+        self.maker_fee_bps = float(
+            maker_fee_cfg if maker_fee_cfg is not None else self.rules.maker_fee_bps
+        )
         safety_edge_bps = float(fees_cfg.get("edge_bps", fees_cfg.get("safety_bps", 0.0)) or 0.0)
         explicit_floor_bps = float(fees_cfg.get("min_total_bps", 0.0) or 0.0)
-        round_trip_bps = 2.0 * (self.taker_fee_bps if self.taker_fee_bps > 0.0 else self.maker_fee_bps)
+        round_trip_bps = 2.0 * (
+            self.taker_fee_bps if self.taker_fee_bps > 0.0 else self.maker_fee_bps
+        )
         self._min_total_spread_bps = max(explicit_floor_bps, round_trip_bps + safety_edge_bps, 0.0)
 
         kill_cfg = risk_cfg.get("kill_switch", {})
@@ -148,7 +160,9 @@ class AvellanedaStoikovV1:
         self.hazard_params: HazardParams | None = None
 
         exposure_symbol = self.settings.symbol
-        self.exposures = ExposureLogger(repo=self.repo, symbol=exposure_symbol, tick_size=self.tick_size, run_id=self.run_id)
+        self.exposures = ExposureLogger(
+            repo=self.repo, symbol=exposure_symbol, tick_size=self.tick_size, run_id=self.run_id
+        )
 
         self.order_manager = self._create_order_manager()
         self.router = QuoteRouter(
@@ -276,7 +290,9 @@ class AvellanedaStoikovV1:
             )
         )
 
-        allowed_sides, skip_quotes, directional_mode, ofi_gate = self._directional_gate(snapshot=snapshot)
+        allowed_sides, skip_quotes, directional_mode, ofi_gate = self._directional_gate(
+            snapshot=snapshot
+        )
         params_section = self.config.setdefault("params", {})
         params_section["directional_gate"] = {
             "mode": directional_mode,
@@ -319,7 +335,9 @@ class AvellanedaStoikovV1:
         required_half = max(required_total_px / 2.0, min_half_px)
         return half_spread if half_spread >= required_half else required_half
 
-    def _compute_sizes(self, snapshot: 'FeatureSnapshot') -> tuple[dict[OrderSide, float], dict[OrderSide, dict[str, float]]]:
+    def _compute_sizes(
+        self, snapshot: "FeatureSnapshot"
+    ) -> tuple[dict[OrderSide, float], dict[OrderSide, dict[str, float]]]:
         inventory = self.inventory_mgr.inventory
         qmax = self.inventory_mgr.qmax
         q_abs = abs(inventory)
@@ -342,26 +360,44 @@ class AvellanedaStoikovV1:
         for side in (OrderSide.BUY, OrderSide.SELL):
             if side is OrderSide.BUY and inventory >= qmax:
                 sizes[side] = 0.0
-                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                metadata[side] = {
+                    "inventory_factor": inventory_factor,
+                    "queue_factor": 0.0,
+                    "inventory_skew": 0.0,
+                }
                 continue
             if side is OrderSide.SELL and inventory <= -qmax:
                 sizes[side] = 0.0
-                metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                metadata[side] = {
+                    "inventory_factor": inventory_factor,
+                    "queue_factor": 0.0,
+                    "inventory_skew": 0.0,
+                }
                 continue
 
             if gate_active:
                 if inventory > 0 and side is OrderSide.BUY:
                     sizes[side] = 0.0
-                    metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                    metadata[side] = {
+                        "inventory_factor": inventory_factor,
+                        "queue_factor": 0.0,
+                        "inventory_skew": 0.0,
+                    }
                     continue
                 if inventory < 0 and side is OrderSide.SELL:
                     sizes[side] = 0.0
-                    metadata[side] = {"inventory_factor": inventory_factor, "queue_factor": 0.0, "inventory_skew": 0.0}
+                    metadata[side] = {
+                        "inventory_factor": inventory_factor,
+                        "queue_factor": 0.0,
+                        "inventory_skew": 0.0,
+                    }
                     continue
 
             queue_ahead = snapshot.bid_size if side is OrderSide.BUY else snapshot.ask_size
-            depth_median = snapshot.depth_median_bid if side is OrderSide.BUY else snapshot.depth_median_ask
-            ref = self.v15_config.sizing.qahead_ref_multiplier * max(depth_median, 0.0)
+            depth_median = (
+                snapshot.depth_median_bid if side is OrderSide.BUY else snapshot.depth_median_ask
+            )
+            ref = self.v15_config.sizing.qahead_ref_multiplier * max(depth_median or 0.0, 0.0)
             if ref <= 1e-9:
                 queue_factor = 1.0
             else:
@@ -481,7 +517,12 @@ class AvellanedaStoikovV1:
                 base_price += latency_offset
                 side_meta["latency_offset"] = latency_offset
 
-            if peg_mode == "best" and best is not None and snapshot.spread is not None and self.tick_size > 0:
+            if (
+                peg_mode == "best"
+                and best is not None
+                and snapshot.spread is not None
+                and self.tick_size > 0
+            ):
                 spread_ticks = snapshot.spread / self.tick_size
                 if spread_ticks >= 2.0:
                     if side is OrderSide.BUY:
@@ -558,7 +599,7 @@ class AvellanedaStoikovV1:
         if mid <= 0.0:
             return 0.0
         spread_component = (half_spread / mid) * 10_000.0
-        shift = self.gamma * (sigma_abs ** 2) * tau * self.inventory_mgr.inventory
+        shift = self.gamma * (sigma_abs**2) * tau * self.inventory_mgr.inventory
         shift_bps = abs(shift) / mid * 10_000.0
         drift_px = snapshot.mid_drift_px_0p2
         drift_penalty = abs(drift_px) / mid * 10_000.0
@@ -577,7 +618,9 @@ class AvellanedaStoikovV1:
         ev = spread_component - shift_bps - drift_penalty - inventory_penalty - ofi_penalty
         return float(ev)
 
-    def _directional_gate(self, *, snapshot: FeatureSnapshot) -> tuple[set[OrderSide], bool, str, float]:
+    def _directional_gate(
+        self, *, snapshot: FeatureSnapshot
+    ) -> tuple[set[OrderSide], bool, str, float]:
         drift_ticks = snapshot.mid_drift_ticks_0p2
         drift_abs = abs(drift_ticks)
         ofi_abs = abs(snapshot.ofi_0p5)
@@ -702,7 +745,11 @@ class AvellanedaStoikovV1:
         if self.repo is None:
             return
         now = datetime.now(timezone.utc)
-        if not force and self._last_params_check_ts is not None and now - self._last_params_check_ts < self._param_refresh_interval:
+        if (
+            not force
+            and self._last_params_check_ts is not None
+            and now - self._last_params_check_ts < self._param_refresh_interval
+        ):
             return
         self._last_params_check_ts = now
         row = await self.repo.latest_mm_params(self.settings.symbol)
@@ -744,7 +791,7 @@ class AvellanedaStoikovV1:
         delta_target = max(self._ticks_target * self.tick_size, 1e-9)
         tau_eff = max(min(self.tau, ttl_seconds), 1e-3)
         qmax = max(self.inventory_mgr.qmax, 1e-9)
-        gamma_seed = delta_target / max(qmax * (sigma_abs ** 2) * tau_eff, 1e-12)
+        gamma_seed = delta_target / max(qmax * (sigma_abs**2) * tau_eff, 1e-12)
         hazard = self.hazard_params or self.hazard_fallback
         gamma_calc = solve_gamma_for_target(
             delta_target=delta_target,
@@ -761,7 +808,7 @@ class AvellanedaStoikovV1:
             LOGGER.warning("Gamma clamped to lower bound 1e-7")
         elif abs(self.gamma - 1e-3) <= 1e-12:
             LOGGER.warning("Gamma clamped to upper bound 1e-3")
-        shift_ticks = (self.gamma * (sigma_abs ** 2) * tau_eff * qmax) / max(self.tick_size, 1e-9)
+        shift_ticks = (self.gamma * (sigma_abs**2) * tau_eff * qmax) / max(self.tick_size, 1e-9)
         params_section = self.config.setdefault("params", {})
         params_section.update(
             {
@@ -771,7 +818,9 @@ class AvellanedaStoikovV1:
                 "tau_effective": tau_eff,
             }
         )
-        if math.isfinite(shift_ticks) and (self._last_gamma_log_ts is None or now - self._last_gamma_log_ts >= timedelta(minutes=1)):
+        if math.isfinite(shift_ticks) and (
+            self._last_gamma_log_ts is None or now - self._last_gamma_log_ts >= timedelta(minutes=1)
+        ):
             LOGGER.info(
                 "AS risk skew: gamma=%.2e sigma_rel=%.6f sigma_abs=%.2f tau=%.2f shift@qmax=%.2f ticks",
                 self.gamma,

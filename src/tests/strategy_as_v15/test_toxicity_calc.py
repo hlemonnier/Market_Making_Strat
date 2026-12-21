@@ -1,10 +1,12 @@
 """Validate 500ms toxicity computation feeding the kill-switch."""
+
 from __future__ import annotations
 
+import importlib
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from typing import Protocol
 
-import importlib
 import pytest
 
 from core.types import OrderSide
@@ -18,6 +20,19 @@ InventoryManager = inventory_mod.InventoryManager
 KillSwitchConfig = inventory_mod.KillSwitchConfig
 
 
+class ToxicityTracker(Protocol):
+    _toxicity_samples: deque[tuple[datetime, float]]
+
+    def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]: ...
+
+
+class ToxicityController(Protocol):
+    _pending_toxicity: deque[object]
+    inventory_mgr: ToxicityTracker
+
+    def _evaluate_pending_toxicity(self, *, now: datetime) -> None: ...
+
+
 class DummyFeatures:
     def __init__(self, mids: dict[datetime, float]) -> None:
         self._mids = mids
@@ -26,11 +41,13 @@ class DummyFeatures:
         return self._mids.get(ts)
 
 
-def _make_controller(mids: dict[datetime, float]) -> AvellanedaStoikovV1:
+def _make_controller(mids: dict[datetime, float]) -> ToxicityController:
     ctrl = AvellanedaStoikovV1.__new__(AvellanedaStoikovV1)
     ctrl.inventory_mgr = InventoryManager(
         qmax=1.0,
-        kill_switch=KillSwitchConfig(max_drawdown_usd=10_000.0, max_sigma_p99=1.0, max_cancels_per_min=1000),
+        kill_switch=KillSwitchConfig(
+            max_drawdown_usd=10_000.0, max_sigma_p99=1.0, max_cancels_per_min=1000
+        ),
     )
     ctrl.features = DummyFeatures(mids)
     ctrl._pending_toxicity = deque()

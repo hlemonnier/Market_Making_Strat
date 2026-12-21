@@ -69,6 +69,8 @@ src/strategy/as/quoting.py
 src/strategy/as/router.py
 src/tests/__init__.py
 src/tests/conftest.py
+src/tests/strategy_contracts.py
+src/tests/test_report_rows.py
 src/tests/strategy_as/test_as_exposures_logging.py
 src/tests/strategy_as/test_as_inventory_skew.py
 src/tests/strategy_as/test_as_quotes_formulae.py

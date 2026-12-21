@@ -1,11 +1,12 @@
 """Offline dataset construction for the hazard queue model."""
+
 from __future__ import annotations
 
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from core.config import Settings
 from core.types import OrderSide
@@ -130,7 +131,9 @@ class HazardDatasetBuilder:
         if snapshot:
             bids = [(float(px), float(qty)) for px, qty in snapshot.get("bids", [])]
             asks = [(float(px), float(qty)) for px, qty in snapshot.get("asks", [])]
-            book.apply_snapshot(bids=bids, asks=asks, last_update_id=int(snapshot["last_update_id"]))
+            book.apply_snapshot(
+                bids=bids, asks=asks, last_update_id=int(snapshot["last_update_id"])
+            )
             ts_snapshot = snapshot.get("ts_snapshot") or snapshot.get("ts")
             if isinstance(ts_snapshot, datetime) and ts_snapshot > start_ts:
                 start_ts = ts_snapshot
@@ -146,10 +149,12 @@ class HazardDatasetBuilder:
         ]
         trade_events = [
             row
-            async for row in self.repo.iter_trades(symbol, start_ts=start_ts - timedelta(seconds=1), end_ts=end)
+            async for row in self.repo.iter_trades(
+                symbol, start_ts=start_ts - timedelta(seconds=1), end_ts=end
+            )
         ]
 
-        events: list[tuple[datetime, str, Mapping[str, float]]]=[]
+        events: list[tuple[datetime, str, Mapping[str, Any]]] = []
         for row in depth_events:
             events.append((row["ts"], "diff", row))
         for row in trade_events:
@@ -169,7 +174,7 @@ class HazardDatasetBuilder:
     def _generate_states(
         self,
         book: OrderBook,
-        events: Sequence[tuple[datetime, str, Mapping[str, float]]],
+        events: Sequence[tuple[datetime, str, Mapping[str, Any]]],
         start_ts: datetime,
         end_ts: datetime,
     ) -> list[_BookState]:
@@ -216,7 +221,11 @@ class HazardDatasetBuilder:
             best_ask_idx = min(asks_idx) if asks_idx else None
             best_bid_qty = bids_idx.get(best_bid_idx, 0.0) if best_bid_idx is not None else 0.0
             best_ask_qty = asks_idx.get(best_ask_idx, 0.0) if best_ask_idx is not None else 0.0
-            spread_ticks = float((best_ask_idx - best_bid_idx) if best_bid_idx is not None and best_ask_idx is not None else 0.0)
+            spread_ticks = float(
+                (best_ask_idx - best_bid_idx)
+                if best_bid_idx is not None and best_ask_idx is not None
+                else 0.0
+            )
 
             ofi = (best_bid_qty - prev_best_bid_qty) - (best_ask_qty - prev_best_ask_qty)
             prev_best_bid_qty = best_bid_qty
@@ -229,7 +238,7 @@ class HazardDatasetBuilder:
                 mid = 0.5 * (bid_price + ask_price)
             if mid is not None and prev_mid is not None and prev_mid > 0:
                 ret = (mid - prev_mid) / prev_mid
-                sigma_var = (1 - self._sigma_alpha) * sigma_var + self._sigma_alpha * (ret ** 2)
+                sigma_var = (1 - self._sigma_alpha) * sigma_var + self._sigma_alpha * (ret**2)
             sigma = math.sqrt(max(sigma_var, 0.0))
             prev_mid = mid if mid is not None else prev_mid
 
@@ -265,7 +274,6 @@ class HazardDatasetBuilder:
             return []
         samples: list[HazardSample] = []
         window_s = self._dt
-        horizons = self.horizons
 
         for i in range(len(states) - 1):
             state = states[i]
@@ -292,7 +300,9 @@ class HazardDatasetBuilder:
                     next_book = next_state.bids if side is OrderSide.BUY else next_state.asks
                     next_qty = next_book.get(level_idx, 0.0)
                     delta_qty = max(queue_ahead - next_qty, 0.0)
-                    trade_map = next_state.trades_bid if side is OrderSide.BUY else next_state.trades_ask
+                    trade_map = (
+                        next_state.trades_bid if side is OrderSide.BUY else next_state.trades_ask
+                    )
                     trade_qty = min(trade_map.get(level_idx, 0.0), delta_qty)
                     cancel_qty = max(delta_qty - trade_qty, 0.0)
 
@@ -367,8 +377,6 @@ class HazardDatasetBuilder:
             prev_qty = prev_book.get(level_idx, 0.0)
             curr_qty = curr_book.get(level_idx, 0.0)
             delta_qty = max(prev_qty - curr_qty, 0.0)
-            trades_map = states[j].trades_bid if side is OrderSide.BUY else states[j].trades_ask
-            trade_qty = min(trades_map.get(level_idx, 0.0), delta_qty)
 
             consumed_queue = min(delta_qty, remaining_queue)
             remaining_queue -= consumed_queue

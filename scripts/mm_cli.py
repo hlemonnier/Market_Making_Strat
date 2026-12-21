@@ -1,32 +1,34 @@
 """Interactive command palette for market-making workflows."""
+
 from __future__ import annotations
 
 import asyncio
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
-import signal
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Sequence
+from typing import Any, Callable, Dict, Iterable, Mapping, Sequence
 
 import typer
 from sqlalchemy import select
 
 try:
     from prompt_toolkit import PromptSession
+    from prompt_toolkit.application import Application
     from prompt_toolkit.completion import Completer, Completion
     from prompt_toolkit.formatted_text import HTML, FormattedText
     from prompt_toolkit.history import InMemoryHistory
-    from prompt_toolkit.styles import Style
-    from prompt_toolkit.application import Application
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.layout import Layout
     from prompt_toolkit.layout.containers import HSplit, Window
     from prompt_toolkit.layout.controls import FormattedTextControl
+    from prompt_toolkit.styles import Style
+
     try:
         from prompt_toolkit.shortcuts import radiolist_dialog
     except ImportError:  # pragma: no cover - optional helper
@@ -49,10 +51,11 @@ except ImportError:
     PROMPT_TOOLKIT_AVAILABLE = False
     radiolist_dialog = None  # type: ignore[assignment]
 
+import yaml
+
 from core.config import Settings, get_app_config
 from data.storage import models as m
 from data.storage.repo import MarketDataRepository
-import yaml
 
 try:
     from rich import box
@@ -61,6 +64,7 @@ try:
     from rich.table import Table
     from rich.text import Text
     from rich.theme import Theme
+
     RICH_AVAILABLE = True
 except ImportError:
     Console = None  # type: ignore[assignment]
@@ -115,7 +119,9 @@ COMMAND_CATEGORIES: dict[str, str] = {
     "/exit": "Meta",
 }
 
-app = typer.Typer(add_completion=False, help="Interactive launcher for MM workflows (Codex-style palette).")
+app = typer.Typer(
+    add_completion=False, help="Interactive launcher for MM workflows (Codex-style palette)."
+)
 
 
 def _panel_box():
@@ -225,7 +231,9 @@ def _emit_process_line(line: str) -> None:
         text = Text()
         text.append(icon, style=style)
         text.append(" ")
-        line_style = style if style in {"charm.error", "charm.success", "charm.warn"} else "charm.value"
+        line_style = (
+            style if style in {"charm.error", "charm.success", "charm.warn"} else "charm.value"
+        )
         text.append(stripped, style=line_style)
         console.print(text)
     else:
@@ -281,12 +289,16 @@ if PROMPT_TOOLKIT_AVAILABLE:
                     meta = description
                     if disabled:
                         meta = f"{description} — nécessite la DB (configs/paper.yml)"
-                    yield Completion(cmd, start_position=-len(word), display=display, display_meta=meta)
+                    yield Completion(
+                        cmd, start_position=-len(word), display=display, display_meta=meta
+                    )
 
-    PROMPT_STYLE = Style.from_dict({  # type: ignore[union-attr]
-        "prompt": "ansigreen",
-        "arrow": "ansigreen",
-    })
+    PROMPT_STYLE = Style.from_dict(
+        {  # type: ignore[union-attr]
+            "prompt": "ansigreen",
+            "arrow": "ansigreen",
+        }
+    )
     SESSION_KEY_BINDINGS = KeyBindings()
 
     @SESSION_KEY_BINDINGS.add("c-k")
@@ -296,6 +308,7 @@ if PROMPT_TOOLKIT_AVAILABLE:
     @SESSION_KEY_BINDINGS.add("c-q")
     def _(event) -> None:  # pragma: no cover - interactive helper
         event.app.exit(exception=KeyboardInterrupt())
+
 else:
 
     class SlashCompleter:  # fallback stub
@@ -310,7 +323,9 @@ def _supports_dialog() -> bool:
     return bool(PROMPT_TOOLKIT_AVAILABLE and sys.stdin.isatty() and sys.stdout.isatty())
 
 
-def _interactive_select(title: str, options: list[tuple[str, str]], default_value: str | None = None) -> str | None:
+def _interactive_select(
+    title: str, options: list[tuple[str, str]], default_value: str | None = None
+) -> str | None:
     if not options:
         return None
     if not _supports_dialog():
@@ -380,9 +395,7 @@ def _interactive_select(title: str, options: list[tuple[str, str]], default_valu
 def _bottom_toolbar() -> HTML | None:
     if not PROMPT_TOOLKIT_AVAILABLE:
         return None
-    return HTML('<toolbar>Enter=run  Tab=complete  Ctrl+K=/  Ctrl+Q=quit</toolbar>')
-
-
+    return HTML("<toolbar>Enter=run  Tab=complete  Ctrl+K=/  Ctrl+Q=quit</toolbar>")
 
 
 async def _fetch_runs(
@@ -409,7 +422,9 @@ async def _fetch_runs(
         await repo.close()
 
 
-async def _fetch_symbols_with_runs(limit: int = 50, *, mode_filter: str | None = "live") -> list[str]:
+async def _fetch_symbols_with_runs(
+    limit: int = 50, *, mode_filter: str | None = "live"
+) -> list[str]:
     app_cfg = get_app_config()
     settings = Settings.load(VENUE_DEFAULT, symbol=app_cfg.primary_symbol)
     repo = MarketDataRepository(settings=settings)
@@ -425,9 +440,7 @@ async def _fetch_symbols_with_runs(limit: int = 50, *, mode_filter: str | None =
         await repo.close()
 
 
-
 async def _fetch_active_live_runs(symbol: str) -> list[dict[str, Any]]:
-    app_cfg = get_app_config()
     settings = Settings.load(VENUE_DEFAULT, symbol=symbol)
     repo = MarketDataRepository(settings=settings)
     try:
@@ -578,7 +591,11 @@ def _show_launch_context(context: Mapping[str, Any]) -> None:
         console.print(
             Panel(
                 table,
-                title=Text("Launch context", style="charm.subtitle") if Text is not None else "Launch context",
+                title=(
+                    Text("Launch context", style="charm.subtitle")
+                    if Text is not None
+                    else "Launch context"
+                ),
                 border_style="charm.border",
                 box=_panel_box(),
             )
@@ -625,7 +642,6 @@ def _load_config_symbols() -> list[str]:
     return []
 
 
-
 def _prompt_autocal_interval(default_interval: int = 900) -> int:
     presets = [300, 600, 900, 1200, 1800]
     options = [(str(value), f"{value} s") for value in presets]
@@ -634,7 +650,9 @@ def _prompt_autocal_interval(default_interval: int = 900) -> int:
     selection: str | None = None
     if _supports_dialog():
         default_value = str(default_interval) if default_interval in presets else None
-        selection = _interactive_select("Select autocal interval", options, default_value=default_value)
+        selection = _interactive_select(
+            "Select autocal interval", options, default_value=default_value
+        )
     if selection is not None:
         if selection == "custom":
             return _prompt_autocal_interval_manual(default_interval)
@@ -664,7 +682,6 @@ def _prompt_autocal_interval(default_interval: int = 900) -> int:
             return value
 
 
-
 def _prompt_autocal_interval_manual(default_interval: int = 900) -> int:
     while True:
         value = typer.prompt("autocal interval (seconds)", default=str(default_interval))
@@ -677,7 +694,6 @@ def _prompt_autocal_interval_manual(default_interval: int = 900) -> int:
             typer.echo("Interval must be >= 0.")
             continue
         return interval
-
 
 
 def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
@@ -712,7 +728,11 @@ def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
         console.print(
             Panel(
                 table,
-                title=Text(f"Runs ({len(rows)})", style="charm.subtitle") if Text is not None else f"Runs ({len(rows)})",
+                title=(
+                    Text(f"Runs ({len(rows)})", style="charm.subtitle")
+                    if Text is not None
+                    else f"Runs ({len(rows)})"
+                ),
                 border_style="charm.border",
                 box=_panel_box(),
             )
@@ -731,7 +751,9 @@ def _render_runs_listing(rows: list[dict[str, Any]]) -> None:
             f" {_format_duration(row.get('started_at'), row.get('ended_at')):<8} │"
             f" {row.get('run_uuid')}"
         )
-    typer.echo("└──────────────────────────────────────────────────────────────────────────────────────────────")
+    typer.echo(
+        "└──────────────────────────────────────────────────────────────────────────────────────────────"
+    )
 
 
 def _select_run(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -741,12 +763,12 @@ def _select_run(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     values: list[tuple[str, str]] = []
     for idx, row in enumerate(rows, start=1):
         run_uuid = str(row.get("run_uuid") or idx)
-        label = (
-            f"{idx:02d}. {row.get('symbol','-'):>6}  {(row.get('mode') or '-').upper():<5}  {_format_time(row.get('started_at'))}"
-        )
+        label = f"{idx:02d}. {row.get('symbol','-'):>6}  {(row.get('mode') or '-').upper():<5}  {_format_time(row.get('started_at'))}"
         values.append((run_uuid, label))
 
-    selected = _interactive_select("Select run", values, default_value=values[0][0] if values else None)
+    selected = _interactive_select(
+        "Select run", values, default_value=values[0][0] if values else None
+    )
     if selected is not None:
         for row in rows:
             if str(row.get("run_uuid")) == selected:
@@ -778,7 +800,9 @@ def _select_symbol(options: list[str], default_symbol: str) -> str | None:
     if not options:
         return None
     values = [(symbol, symbol) for symbol in options]
-    default_value = default_symbol if default_symbol in options else (values[0][0] if values else None)
+    default_value = (
+        default_symbol if default_symbol in options else (values[0][0] if values else None)
+    )
     result = _interactive_select("Select symbol", values, default_value=default_value)
     if result is not None:
         selected = result.upper()
@@ -805,7 +829,6 @@ def _select_symbol(options: list[str], default_symbol: str) -> str | None:
         if symbol_up in options:
             return symbol_up
         typer.echo("Unknown symbol; pick from the list or enter index.")
-
 
 
 def _maybe_warn_active_runs(symbol: str) -> bool:
@@ -996,6 +1019,7 @@ def _render_kpi_summary(summary: Mapping[str, Any]) -> None:
             typer.echo(f"   • {issue}")
     else:
         typer.echo("   • no recorded issues")
+
 
 def _handle_live(args: Sequence[str]) -> None:
     default_symbol = get_app_config().primary_symbol.upper()
@@ -1243,15 +1267,15 @@ def _handle_kpi(args: Sequence[str]) -> None:
     remaining: list[str] = []
     if args:
         first = args[0]
-        if first.isdigit() and STATE.get('recent_runs'):
+        if first.isdigit() and STATE.get("recent_runs"):
             idx = int(first)
-            recent = STATE.get('recent_runs', [])
+            recent = STATE.get("recent_runs", [])
             if 1 <= idx <= len(recent):
                 chosen = recent[idx - 1]
-                symbol = str(chosen.get('symbol', default_symbol)).upper()
-                remaining = [str(chosen.get('run_uuid'))]
+                symbol = str(chosen.get("symbol", default_symbol)).upper()
+                remaining = [str(chosen.get("run_uuid"))]
             else:
-                typer.echo('Index out of range for recent runs; falling back to symbol list.')
+                typer.echo("Index out of range for recent runs; falling back to symbol list.")
         if symbol is None:
             symbol = first.upper()
             remaining = list(args[1:])
@@ -1263,7 +1287,9 @@ def _handle_kpi(args: Sequence[str]) -> None:
             return
         if _supports_dialog():
             items = [(sym, sym) for sym in symbols]
-            default_value = default_symbol if default_symbol in symbols else (items[0][0] if items else None)
+            default_value = (
+                default_symbol if default_symbol in symbols else (items[0][0] if items else None)
+            )
             result = _interactive_select("Select symbol", items, default_value=default_value)
             if result is None:
                 typer.echo("KPI view aborted.")
@@ -1357,9 +1383,12 @@ def _handle_kpi(args: Sequence[str]) -> None:
     typer.echo(f"Source: {summary_path}")
     typer.echo()
     _render_kpi_summary(summary)
-    STATE["last_launch"] = {"mode": "kpi", "symbol": symbol.upper(), "run_uuid": run_row.get('run_uuid')}
+    STATE["last_launch"] = {
+        "mode": "kpi",
+        "symbol": symbol.upper(),
+        "run_uuid": run_row.get("run_uuid"),
+    }
     _render_session_snapshot()
-
 
 
 def _handle_recent(_: Sequence[str]) -> None:
@@ -1390,7 +1419,12 @@ def _handle_help(_: Sequence[str]) -> None:
         entries.append((spec.name, category, description, aliases, disabled))
     if RICH_AVAILABLE and console is not None and Table is not None:
         table_title = Text("Commands", style="charm.subtitle") if Text is not None else "Commands"
-        table = Table(title=table_title, header_style="charm.title", border_style="charm.border", box=_panel_box())
+        table = Table(
+            title=table_title,
+            header_style="charm.title",
+            border_style="charm.border",
+            box=_panel_box(),
+        )
         table.add_column("Command")
         table.add_column("Category")
         table.add_column("Description")
@@ -1420,10 +1454,16 @@ COMMANDS: tuple[CommandSpec, ...] = (
         _handle_live_cal,
         aliases=("live-cal",),
     ),
-    CommandSpec("/replay", "Replay a recorded window", _handle_replay, aliases=("replay",), requires_db=True),
-    CommandSpec("/runs", "List recent live runs", _handle_runs, aliases=("runs",), requires_db=True),
+    CommandSpec(
+        "/replay", "Replay a recorded window", _handle_replay, aliases=("replay",), requires_db=True
+    ),
+    CommandSpec(
+        "/runs", "List recent live runs", _handle_runs, aliases=("runs",), requires_db=True
+    ),
     CommandSpec("/recent", "Show recently completed runs", _handle_recent, aliases=("recent",)),
-    CommandSpec("/kpi", "Show KPI summary for a run", _handle_kpi, aliases=("kpi",), requires_db=True),
+    CommandSpec(
+        "/kpi", "Show KPI summary for a run", _handle_kpi, aliases=("kpi",), requires_db=True
+    ),
     CommandSpec("/help", "Show available commands", _handle_help, aliases=("help",)),
     CommandSpec("/exit", "Exit the palette", _handle_exit, aliases=("exit",)),
 )
@@ -1449,7 +1489,9 @@ def _dispatch(command_line: str) -> bool:
         typer.echo("Unknown command. Use /help or install prompt_toolkit for command palette.")
         return True
     if spec.requires_db and not STATE.get("db_enabled", True):
-        _log_error("Veuillez activer la DB dans configs/paper.yml (db_enabled: true) pour utiliser cette commande.")
+        _log_error(
+            "Veuillez activer la DB dans configs/paper.yml (db_enabled: true) pour utiliser cette commande."
+        )
         return True
     try:
         spec.handler(args)
@@ -1474,7 +1516,9 @@ def main() -> None:
         )
         while True:
             try:
-                text = session.prompt(HTML('<prompt>mm-cli</prompt><arrow> ▸ </arrow>'), style=PROMPT_STYLE)
+                text = session.prompt(
+                    HTML("<prompt>mm-cli</prompt><arrow> ▸ </arrow>"), style=PROMPT_STYLE
+                )
             except KeyboardInterrupt:
                 typer.echo("Bye.")
                 return

@@ -1,10 +1,13 @@
 """Check dynamic tau computation clamps and reacts to sigma/inventory."""
+
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 
-import importlib
 import pytest
+
+from tests.strategy_contracts import Snapshot, TauController
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 controller_mod = importlib.import_module("strategy.as.controller")
@@ -15,7 +18,7 @@ AvellanedaStoikovV1 = controller_mod.AvellanedaStoikovV1
 FeatureSnapshot = features_mod.FeatureSnapshot
 
 
-def _make_controller(ttl_ms: float = 5000.0, inventory: float = 0.0) -> AvellanedaStoikovV1:
+def _make_controller(ttl_ms: float = 5000.0, inventory: float = 0.0) -> TauController:
     ctrl = AvellanedaStoikovV1.__new__(AvellanedaStoikovV1)
     ctrl.v15_config = SimpleNamespace(
         tau=TauConfig.from_mapping(
@@ -36,7 +39,7 @@ def _make_controller(ttl_ms: float = 5000.0, inventory: float = 0.0) -> Avellane
     return ctrl
 
 
-def _snapshot(sigma: float, sigma_p50: float) -> FeatureSnapshot:
+def _snapshot(sigma: float, sigma_p50: float) -> Snapshot:
     return FeatureSnapshot(
         mid=100.0,
         prev_mid=100.0,

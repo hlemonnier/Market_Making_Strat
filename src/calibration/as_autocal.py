@@ -1,4 +1,5 @@
 """Auto-calibration routines for Avellaneda–Stoikov parameters (V1)."""
+
 from __future__ import annotations
 
 import logging
@@ -6,7 +7,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from statistics import pstdev
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from core.gamma import solve_gamma_for_target
 from core.types import OrderSide
@@ -107,7 +108,7 @@ class ASAutoCalibrator:
         self.gamma_max = 1e-3
         self._last_mid_estimate: float | None = None
 
-        self.prev_params: dict[str, float] | None = None
+        self.prev_params: Mapping[str, Any] | None = None
 
     async def run(self) -> AutoCalResult | None:
         await self._load_previous_params()
@@ -165,7 +166,9 @@ class ASAutoCalibrator:
             k=float(metadata.get("k", self.hazard_fallback_k)),
         )
 
-    async def _estimate_sigma(self, start_ts: datetime, end_ts: datetime) -> tuple[float, float | None]:
+    async def _estimate_sigma(
+        self, start_ts: datetime, end_ts: datetime
+    ) -> tuple[float, float | None]:
         prev_mid = None
         prev_ts = None
         ewma_var = 0.0
@@ -200,7 +203,7 @@ class ASAutoCalibrator:
             prev_mid = mid
             prev_ts = ts
 
-        sigma = ewma_var ** 0.5 if ewma_var > 0 else self.sigma_floor
+        sigma = ewma_var**0.5 if ewma_var > 0 else self.sigma_floor
         sigma = _clamp(sigma, self.sigma_floor, self.sigma_ceil)
         if self.prev_params is not None and "sigma" in self.prev_params:
             sigma = _ema(sigma, float(self.prev_params["sigma"]), self.smoothing_alpha)
@@ -225,7 +228,11 @@ class ASAutoCalibrator:
         return pstdev(path)
 
     def _calibrate_tau(self, inventory_std: float) -> float:
-        prev_tau = float(self.prev_params["tau"]) if self.prev_params and "tau" in self.prev_params else None
+        prev_tau = (
+            float(self.prev_params["tau"])
+            if self.prev_params and "tau" in self.prev_params
+            else None
+        )
         target_std = 0.5 * self.qmax
         base_tau = prev_tau if prev_tau is not None else min(self.ttl_seconds, 60.0)
         if inventory_std <= EPS:
@@ -247,7 +254,11 @@ class ASAutoCalibrator:
         hazard_k: float,
         mid_reference: float | None,
     ) -> float:
-        prev_gamma = float(self.prev_params["gamma"]) if self.prev_params and "gamma" in self.prev_params else None
+        prev_gamma = (
+            float(self.prev_params["gamma"])
+            if self.prev_params and "gamma" in self.prev_params
+            else None
+        )
         mid = mid_reference if mid_reference and mid_reference > 0 else self._last_mid_estimate
         if mid is None or mid <= 0:
             mid = 1.0
@@ -263,7 +274,7 @@ class ASAutoCalibrator:
         delta_target = max(target_ticks * self.tick_size, EPS)
         tau_eff = min(max(tau, 1e-3), self.ttl_seconds)
         qmax = max(self.qmax, EPS)
-        initial = delta_target / max(qmax * (sigma_abs ** 2) * tau_eff, 1e-12)
+        initial = delta_target / max(qmax * (sigma_abs**2) * tau_eff, 1e-12)
         if prev_gamma is not None and prev_gamma > 0:
             initial = prev_gamma
         gamma_candidate = solve_gamma_for_target(
@@ -285,8 +296,12 @@ class ASAutoCalibrator:
             LOGGER.warning("Gamma hit upper clamp %.2e", self.gamma_max)
         return gamma_final
 
-    def _calibrate_spread_scale(self, exposures: list[dict[str, Any]]) -> float:
-        prev_scale = float(self.prev_params["spread_scale"]) if self.prev_params and "spread_scale" in self.prev_params else None
+    def _calibrate_spread_scale(self, exposures: Sequence[Mapping[str, Any]]) -> float:
+        prev_scale = (
+            float(self.prev_params["spread_scale"])
+            if self.prev_params and "spread_scale" in self.prev_params
+            else None
+        )
         observed_ratio = 0.0
         for row in exposures:
             if row.get("delta_ticks") == 0:

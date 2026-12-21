@@ -1,9 +1,10 @@
 """Evaluation helpers for the hazard queue model."""
+
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict
+from typing import Any, Dict, Mapping, Sequence
 
 from calibration.dataset_builder import HazardDataset, HazardSample
 from calibration.hazard_fit import HazardFitResult
@@ -35,7 +36,7 @@ class HazardEvalReport:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, object]) -> "HazardEvalReport":
+    def from_dict(cls, payload: Mapping[str, Any]) -> "HazardEvalReport":
         return cls(
             ttf_mae_ms=float(payload.get("ttf_mae_ms", 0.0)),
             ttf_mape=float(payload.get("ttf_mape", 0.0)),
@@ -83,19 +84,20 @@ class HazardEvaluator:
             bucket = per_delta.setdefault(delta_bucket, {"ttf": [], "fill": []})
             bucket["ttf"].append(abs(predicted_ttf - actual_ttf))
             bucket["fill"].append(
-                abs(self._predict_fill_ratio(sample, rates, dataset.horizons[0]) - sample.fill_ratios[dataset.horizons[0]])
+                abs(
+                    self._predict_fill_ratio(sample, rates, dataset.horizons[0])
+                    - sample.fill_ratios[dataset.horizons[0]]
+                )
             )
             avg_rates.setdefault(delta_bucket, []).append(rates["total"])
 
         ttf_mae_ms = 1000.0 * (sum(ttf_errors) / max(len(ttf_errors), 1))
         ttf_mape = sum(ttf_percent) / max(len(ttf_percent), 1)
         fill_ratio_mae = {
-            horizon: sum(errors) / max(len(errors), 1)
-            for horizon, errors in fill_mae.items()
+            horizon: sum(errors) / max(len(errors), 1) for horizon, errors in fill_mae.items()
         }
         fill_ratio_brier = {
-            horizon: sum(values) / max(len(values), 1)
-            for horizon, values in fill_brier.items()
+            horizon: sum(values) / max(len(values), 1) for horizon, values in fill_brier.items()
         }
 
         per_delta_stats = {
@@ -106,11 +108,12 @@ class HazardEvaluator:
             for delta, values in per_delta.items()
         }
 
-        monotonic_total = self._is_non_increasing([sum(rates) / max(len(rates), 1) for _, rates in sorted(avg_rates.items())])
-        monotonic_fill = self._is_non_increasing([
-            per_delta_stats[d]["fill_mae"]
-            for d in sorted(per_delta_stats)
-        ])
+        monotonic_total = self._is_non_increasing(
+            [sum(rates) / max(len(rates), 1) for _, rates in sorted(avg_rates.items())]
+        )
+        monotonic_fill = self._is_non_increasing(
+            [per_delta_stats[d]["fill_mae"] for d in sorted(per_delta_stats)]
+        )
 
         return HazardEvalReport(
             ttf_mae_ms=ttf_mae_ms,
@@ -142,8 +145,9 @@ class HazardEvaluator:
         rho_total = max(rates["total"], EPS)
         return sample.queue_ahead / rho_total
 
-    def _predict_fill_ratio(self, sample: HazardSample, rates: dict[str, float], horizon: float) -> float:
-        rho_total = rates["total"]
+    def _predict_fill_ratio(
+        self, sample: HazardSample, rates: dict[str, float], horizon: float
+    ) -> float:
         rho_mo = rates["mo"]
         rho_cancel = rates["cancel"]
         queue_after_cancel = max(sample.queue_ahead - rho_cancel * horizon, 0.0)

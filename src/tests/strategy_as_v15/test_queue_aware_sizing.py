@@ -1,12 +1,14 @@
 """Verify queue-aware sizing responds to depth and inventory load."""
+
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 
-import importlib
 import pytest
 
 from core.types import OrderSide
+from tests.strategy_contracts import SizingController, Snapshot
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 controller_mod = importlib.import_module("strategy.as.controller")
@@ -17,7 +19,7 @@ AvellanedaStoikovV1 = controller_mod.AvellanedaStoikovV1
 FeatureSnapshot = features_mod.FeatureSnapshot
 
 
-def _make_controller(inventory: float = 0.0) -> AvellanedaStoikovV1:
+def _make_controller(inventory: float = 0.0) -> SizingController:
     ctrl = AvellanedaStoikovV1.__new__(AvellanedaStoikovV1)
     ctrl.inventory_mgr = SimpleNamespace(inventory=inventory, qmax=1.0)
     ctrl.size_decay = "linear"
@@ -31,7 +33,9 @@ def _make_controller(inventory: float = 0.0) -> AvellanedaStoikovV1:
     return ctrl
 
 
-def _snapshot(bid_size: float, ask_size: float, depth_bid: float, depth_ask: float) -> FeatureSnapshot:
+def _snapshot(
+    bid_size: float, ask_size: float, depth_bid: float | None, depth_ask: float | None
+) -> Snapshot:
     return FeatureSnapshot(
         mid=100.0,
         prev_mid=100.0,
@@ -66,3 +70,10 @@ def test_inventory_load_scales_size() -> None:
     assert sizes[OrderSide.BUY] == pytest.approx(0.005)
     assert meta[OrderSide.BUY]["inventory_factor"] == pytest.approx(0.5)
     assert sizes[OrderSide.SELL] == pytest.approx(0.005)
+
+
+def test_absent_depth_median_matches_empty_window() -> None:
+    controller = _make_controller()
+    missing = _snapshot(0.1, 0.3, None, 1.0)
+    empty = _snapshot(0.1, 0.3, 0.0, 1.0)
+    assert controller._compute_sizes(missing) == controller._compute_sizes(empty)

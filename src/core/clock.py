@@ -1,7 +1,8 @@
 """Clock abstraction to support both live and replay mode."""
+
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from abc import ABC
 from datetime import datetime, timezone
 from typing import Protocol
 

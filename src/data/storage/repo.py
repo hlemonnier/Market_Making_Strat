@@ -1,4 +1,5 @@
 """High-level repository helpers for market data and trading persistence."""
+
 from __future__ import annotations
 
 import uuid
@@ -9,13 +10,13 @@ from typing import Any, AsyncIterator, Iterable, Mapping, Sequence
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.engine import Result
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.config import Settings
 from core.types import Fill, Order, OrderSide, OrderStatus, OrderType
-from data.storage.db import create_async_engine
 from data.storage import models as m
+from data.storage.db import create_async_engine
 
 Number = str | int | float | Decimal
 LadderInput = Iterable[Sequence[Number]]
@@ -97,17 +98,24 @@ def _normalize_side(value: Any) -> str:
     raise TypeError(f"Unsupported side value {value!r}")
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, init=False)
 class MarketDataRepository:
     """Append-only access layer to persist and stream market and trading data."""
 
     settings: Settings
-    echo_sql: bool = False
-    engine: AsyncEngine | None = None
+    echo_sql: bool
+    engine: AsyncEngine
 
-    def __post_init__(self) -> None:
-        if self.engine is None:
-            self.engine = create_async_engine(self.settings.database_dsn, echo=self.echo_sql)
+    def __init__(
+        self, settings: Settings, echo_sql: bool = False, engine: AsyncEngine | None = None
+    ) -> None:
+        self.settings = settings
+        self.echo_sql = echo_sql
+        self.engine = (
+            engine
+            if engine is not None
+            else create_async_engine(settings.database_dsn, echo=echo_sql)
+        )
 
     # ------------------------------------------------------------------
     # Insert helpers
@@ -148,7 +156,9 @@ class MarketDataRepository:
         stmt = (
             insert(m.md_l2_snapshot)
             .values(record)
-            .on_conflict_do_nothing(index_elements=[m.md_l2_snapshot.c.symbol, m.md_l2_snapshot.c.last_update_id])
+            .on_conflict_do_nothing(
+                index_elements=[m.md_l2_snapshot.c.symbol, m.md_l2_snapshot.c.last_update_id]
+            )
         )
         await self._execute(stmt)
 
@@ -193,13 +203,17 @@ class MarketDataRepository:
                     "trade_id": int(row["trade_id"]),
                 }
             )
-        stmt = insert(m.md_trades).values(payload).on_conflict_do_nothing(
-            index_elements=[m.md_trades.c.symbol, m.md_trades.c.trade_id]
+        stmt = (
+            insert(m.md_trades)
+            .values(payload)
+            .on_conflict_do_nothing(index_elements=[m.md_trades.c.symbol, m.md_trades.c.trade_id])
         )
         result = await self._execute(stmt)
         return result.rowcount or 0
 
-    async def upsert_order(self, order: Order, *, note: str | None = None, run_id: str | None = None) -> None:
+    async def upsert_order(
+        self, order: Order, *, note: str | None = None, run_id: str | None = None
+    ) -> None:
         try:
             order_id = _ensure_uuid(order.order_id)
         except (TypeError, ValueError):
@@ -229,9 +243,13 @@ class MarketDataRepository:
             "note": note,
             "run_id": run_id or order.run_id,
         }
-        stmt = insert(m.orders).values(record).on_conflict_do_update(
-            index_elements=[m.orders.c.id],
-            set_={key: value for key, value in record.items() if key != "id"},
+        stmt = (
+            insert(m.orders)
+            .values(record)
+            .on_conflict_do_update(
+                index_elements=[m.orders.c.id],
+                set_={key: value for key, value in record.items() if key != "id"},
+            )
         )
         await self._execute(stmt)
 
@@ -476,7 +494,14 @@ class MarketDataRepository:
         row = result.first()
         return int(row[0]) if row else 0
 
-    async def complete_run(self, run_uuid: uuid.UUID, *, ended_at: datetime, status: str | None = None, notes: str | None = None) -> None:
+    async def complete_run(
+        self,
+        run_uuid: uuid.UUID,
+        *,
+        ended_at: datetime,
+        status: str | None = None,
+        notes: str | None = None,
+    ) -> None:
         values: dict[str, Any] = {"ended_at": ended_at}
         if notes:
             values["notes"] = notes
@@ -494,7 +519,9 @@ class MarketDataRepository:
     # ------------------------------------------------------------------
     # Query helpers
     # ------------------------------------------------------------------
-    async def get_last_snapshot_before(self, symbol: str, ts: datetime | None) -> Mapping[str, Any] | None:
+    async def get_last_snapshot_before(
+        self, symbol: str, ts: datetime | None
+    ) -> Mapping[str, Any] | None:
         stmt = select(m.md_l2_snapshot).where(m.md_l2_snapshot.c.symbol == _symbol_upper(symbol))
         if ts is not None:
             stmt = stmt.where(m.md_l2_snapshot.c.ts_snapshot <= ts)
@@ -512,7 +539,9 @@ class MarketDataRepository:
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
     ) -> AsyncIterator[Mapping[str, Any]]:
-        stmt: Select[Any] = select(m.md_l2_diff).where(m.md_l2_diff.c.symbol == _symbol_upper(symbol))
+        stmt: Select[Any] = select(m.md_l2_diff).where(
+            m.md_l2_diff.c.symbol == _symbol_upper(symbol)
+        )
         stmt = stmt.where(m.md_l2_diff.c.u_to >= int(u_min))
         if start_ts is not None:
             stmt = stmt.where(m.md_l2_diff.c.ts >= start_ts)
@@ -561,13 +590,12 @@ class MarketDataRepository:
                 yield dict(row._mapping)
 
     async def close(self) -> None:
-        if self.engine is not None:
-            await self.engine.dispose()
+        await self.engine.dispose()
 
     # ------------------------------------------------------------------
     # Internal execution helpers
     # ------------------------------------------------------------------
-    async def _execute(self, statement) -> Result:
+    async def _execute(self, statement) -> CursorResult:
         async with self.engine.begin() as conn:
             return await conn.execute(statement)
 

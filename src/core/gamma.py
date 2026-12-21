@@ -1,9 +1,9 @@
 """Helpers for solving risk-aversion parameters."""
+
 from __future__ import annotations
 
 import logging
 import math
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -34,17 +34,17 @@ def solve_gamma_for_target(
     min_gamma = max(min_gamma, _EPS)
     max_gamma = max(max_gamma, min_gamma)
 
-    denom = max((sigma_abs ** 2) * tau, _EPS)
+    denom = max((sigma_abs**2) * tau, _EPS)
     gamma = initial if initial and initial > 0 else delta_target / denom
     gamma = min(max(gamma, min_gamma), max_gamma)
 
     for _ in range(max(iterations, 0)):
         log_term = math.log1p(gamma / k)
-        f_val = (log_term / gamma) + 0.5 * gamma * (sigma_abs ** 2) * tau - delta_target
+        f_val = (log_term / gamma) + 0.5 * gamma * (sigma_abs**2) * tau - delta_target
         denom_term = gamma * gamma
         if denom_term <= _EPS:
             break
-        derivative = ((gamma / (k + gamma)) - log_term) / denom_term + 0.5 * (sigma_abs ** 2) * tau
+        derivative = ((gamma / (k + gamma)) - log_term) / denom_term + 0.5 * (sigma_abs**2) * tau
         if abs(derivative) <= _EPS:
             break
         gamma_next = gamma - f_val / derivative

@@ -1,19 +1,19 @@
 """Relational models describing persisted market data and trading activity."""
+
 from __future__ import annotations
 
 from sqlalchemy import (
-    BIGINT,
     BOOLEAN,
+    BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
+    ForeignKey,
     Integer,
     MetaData,
     Numeric,
     Table,
     Text,
-    BigInteger,
-    CheckConstraint,
-    ForeignKey,
     UniqueConstraint,
     text,
 )

@@ -47,6 +47,8 @@ def test_insert_update_delete_levels_preserve_bbo():
             "asks": [(100.1, 0.0)],
         }
     )
-    assert book.best_bid()[0] < book.best_ask()[0]
+    best_bid, best_ask = book.best_bid(), book.best_ask()
+    assert best_bid is not None and best_ask is not None
+    assert best_bid[0] < best_ask[0]
     for price, qty in {**book.bids, **book.asks}.items():
         assert qty >= 0, f"negative quantity at {price}"

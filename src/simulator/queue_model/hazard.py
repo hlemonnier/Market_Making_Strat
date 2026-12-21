@@ -1,4 +1,5 @@
 """Probabilistic hazard-based queue model for passive orders."""
+
 from __future__ import annotations
 
 import math
@@ -6,11 +7,11 @@ import random
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
+from calibration.hazard_fit import HazardFitResult
 from core.types import Order, OrderSide
 from simulator.book import OrderBook
-from calibration.hazard_fit import HazardFitResult
 
 _EPS = 1e-12
 
@@ -76,7 +77,7 @@ class HazardQueueModel:
         tick_size: float,
         lot_size: float,
         dt_seconds: float,
-        config: Mapping[str, object],
+        config: Mapping[str, Any],
     ) -> None:
         self.symbol = symbol
         self.tick_size = max(tick_size, _EPS)
@@ -88,7 +89,9 @@ class HazardQueueModel:
         self.share_alpha = max(min(float(config.get("share_alpha", 1.0)), 1.0), _EPS)
         half_life = float(config.get("ema_half_life_s", 30.0))
         self.ema_half_life = max(half_life, 1.0)
-        features_cfg = config.get("features", {}) if isinstance(config.get("features"), Mapping) else {}
+        features_cfg = (
+            config.get("features", {}) if isinstance(config.get("features"), Mapping) else {}
+        )
         self.use_ofi = bool(features_cfg.get("use_ofi", True))
         self.use_imbalance = bool(features_cfg.get("use_imbalance", True))
         self.use_sigma = bool(features_cfg.get("use_sigma", True))
@@ -100,9 +103,19 @@ class HazardQueueModel:
                 self._fit_result = HazardFitResult.from_dict(dict(fit_cfg))
             except Exception:
                 self._fit_result = None
-        coeffs_cfg = config.get("coefficients", {}) if isinstance(config.get("coefficients"), Mapping) else {}
-        mo_cfg = coeffs_cfg.get("market_order", {}) if isinstance(coeffs_cfg.get("market_order"), Mapping) else {}
-        cancel_cfg = coeffs_cfg.get("cancel", {}) if isinstance(coeffs_cfg.get("cancel"), Mapping) else {}
+        coeffs_cfg = (
+            config.get("coefficients", {})
+            if isinstance(config.get("coefficients"), Mapping)
+            else {}
+        )
+        mo_cfg = (
+            coeffs_cfg.get("market_order", {})
+            if isinstance(coeffs_cfg.get("market_order"), Mapping)
+            else {}
+        )
+        cancel_cfg = (
+            coeffs_cfg.get("cancel", {}) if isinstance(coeffs_cfg.get("cancel"), Mapping) else {}
+        )
         self.coeffs: HazardCoefficients | None = None
         if self._fit_result is None:
             self.coeffs = HazardCoefficients(
@@ -155,7 +168,9 @@ class HazardQueueModel:
         )
         self._states[order.order_id] = state
 
-    def remove(self, order_id: str, *, ts: datetime | None = None, outcome: str | None = None) -> None:
+    def remove(
+        self, order_id: str, *, ts: datetime | None = None, outcome: str | None = None
+    ) -> None:
         state = self._states.pop(order_id, None)
         if state is None:
             return
@@ -180,7 +195,9 @@ class HazardQueueModel:
         if state.qty_remaining <= _EPS:
             self.remove(order_id, ts=datetime.now(tz=timezone.utc), outcome="filled")
 
-    def advance(self, *, ts: datetime, book: OrderBook) -> List[HazardFillEvent | HazardCancelEvent]:
+    def advance(
+        self, *, ts: datetime, book: OrderBook
+    ) -> List[HazardFillEvent | HazardCancelEvent]:
         if not self._states:
             self._update_features(book, ts, self.dt_seconds)
             self._current_ts = ts
@@ -198,7 +215,9 @@ class HazardQueueModel:
             self._current_ts = ts
         return actions
 
-    def _step(self, ts: datetime, book: OrderBook, dt: float) -> List[HazardFillEvent | HazardCancelEvent]:
+    def _step(
+        self, ts: datetime, book: OrderBook, dt: float
+    ) -> List[HazardFillEvent | HazardCancelEvent]:
         self._update_features(book, ts, dt)
         if not self._states:
             return []
@@ -207,18 +226,26 @@ class HazardQueueModel:
             order = state.order
             if state.expiry is not None and ts >= state.expiry:
                 self._record_cancel_event(state, ts, reason="ttl_expired")
-                actions.append(HazardCancelEvent(order_id=order_id, order=order, reason="ttl_expired", ts_event=ts))
+                actions.append(
+                    HazardCancelEvent(
+                        order_id=order_id, order=order, reason="ttl_expired", ts_event=ts
+                    )
+                )
                 self.remove(order_id, ts=ts, outcome="cancelled")
                 continue
             depth_lvl = self._depth_at_price(book, order.side, order.price)
             depth_side = self._depth_side(book, order.side, order.price)
             state.queue_ahead = min(state.queue_ahead, depth_lvl)
             features = self._build_features(order, depth_lvl, depth_side)
-            rho_mo, rho_cancel = self._compute_rates(features, order=order, depth_lvl=depth_lvl, depth_side=depth_side)
+            rho_mo, rho_cancel = self._compute_rates(
+                features, order=order, depth_lvl=depth_lvl, depth_side=depth_side
+            )
             quantum = self._quantum(depth_lvl)
             share = self._share(state, depth_lvl)
             self._ensure_prediction(state, features, rho_mo, rho_cancel, depth_lvl, share, quantum)
-            depleted = self._sample_poisson((rho_mo + rho_cancel) * dt / quantum, state.rng) * quantum
+            depleted = (
+                self._sample_poisson((rho_mo + rho_cancel) * dt / quantum, state.rng) * quantum
+            )
             if depleted > 0:
                 state.queue_ahead = max(state.queue_ahead - depleted, 0.0)
             if state.queue_ahead > _EPS:
@@ -232,7 +259,11 @@ class HazardQueueModel:
             state.qty_remaining = max(state.qty_remaining - actual, 0.0)
             price = order.price or self._mid_price(book) or 0.0
             self._record_fill_event(state, ts)
-            actions.append(HazardFillEvent(order_id=order_id, order=order, price=price, quantity=actual, ts_event=ts))
+            actions.append(
+                HazardFillEvent(
+                    order_id=order_id, order=order, price=price, quantity=actual, ts_event=ts
+                )
+            )
             if state.qty_remaining <= _EPS:
                 self.remove(order_id, ts=ts, outcome="filled")
         return actions
@@ -282,7 +313,9 @@ class HazardQueueModel:
             state.ttf_recorded = True
         self._record_fill_probability(state, filled=True)
 
-    def _record_cancel_event(self, state: _HazardState, ts: datetime, *, reason: str | None = None) -> None:
+    def _record_cancel_event(
+        self, state: _HazardState, ts: datetime, *, reason: str | None = None
+    ) -> None:
         _ = reason  # reserved for future detailed metrics
         self._record_fill_probability(state, filled=False)
 
@@ -314,7 +347,9 @@ class HazardQueueModel:
             }
         return snapshot
 
-    def _build_features(self, order: Order, depth_lvl: float, depth_side: float) -> Mapping[str, float]:
+    def _build_features(
+        self, order: Order, depth_lvl: float, depth_side: float
+    ) -> Mapping[str, float]:
         mid = self._last_mid if self._last_mid is not None else order.price
         spread = self._spread_ticks()
         if order.side is OrderSide.BUY:
@@ -382,8 +417,12 @@ class HazardQueueModel:
         depth_lvl: float | None = None,
         depth_side: float | None = None,
     ) -> tuple[float, float]:
-        depth_lvl = float(depth_lvl if depth_lvl is not None else features.get("depth_lvl", self.lot_size))
-        depth_side = float(depth_side if depth_side is not None else features.get("depth_side", depth_lvl))
+        depth_lvl = float(
+            depth_lvl if depth_lvl is not None else features.get("depth_lvl", self.lot_size)
+        )
+        depth_side = float(
+            depth_side if depth_side is not None else features.get("depth_side", depth_lvl)
+        )
         if self._fit_result is not None and order is not None:
             return self._compute_rates_from_fit(order, features, depth_lvl, depth_side)
         if self._fit_result is not None and order is None:
@@ -459,7 +498,9 @@ class HazardQueueModel:
         self._last_best_ask_price = ask[0] if ask else None
         self._last_best_bid_qty = bid[1] if bid else 0.0
         self._last_best_ask_qty = ask[1] if ask else 0.0
-        self._ofi_value = (self._last_best_bid_qty - prev_bid_qty) - (self._last_best_ask_qty - prev_ask_qty)
+        self._ofi_value = (self._last_best_bid_qty - prev_bid_qty) - (
+            self._last_best_ask_qty - prev_ask_qty
+        )
         mid = self._mid_price(book)
         if mid is None:
             self._last_mid = None
@@ -480,7 +521,7 @@ class HazardQueueModel:
         dt_eff = max(dt, self._variance_dt_floor)
         sqrt_dt = math.sqrt(dt_eff)
         scaled = log_ret / sqrt_dt
-        self._ewma_var = decay * self._ewma_var + (1 - decay) * (scaled ** 2)
+        self._ewma_var = decay * self._ewma_var + (1 - decay) * (scaled**2)
         self._last_mid = mid
         self._last_ts = ts
 
@@ -524,7 +565,9 @@ class HazardQueueModel:
     def _depth_side(self, book: OrderBook, side: OrderSide, price: float) -> float:
         levels = book.bids.items() if side is OrderSide.BUY else book.asks.items()
         if side is OrderSide.BUY:
-            return sum(qty for level_price, qty in levels if level_price >= price - _EPS and qty > 0)
+            return sum(
+                qty for level_price, qty in levels if level_price >= price - _EPS and qty > 0
+            )
         return sum(qty for level_price, qty in levels if level_price <= price + _EPS and qty > 0)
 
     def _clamp(self, value: float) -> float:

@@ -1,15 +1,25 @@
 """Level-2 paper trading engine with walk-the-book, latency, and hazard queue."""
+
 from __future__ import annotations
 
 import asyncio
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Tuple
 
 from core.config import Settings
 from core.eventbus import EventBus
-from core.types import CancelRequest, EventType, Fill, MarketDataEvent, Order, OrderSide, OrderStatus, OrderType
+from core.types import (
+    CancelRequest,
+    EventType,
+    Fill,
+    MarketDataEvent,
+    Order,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+)
 from data.binance.rest import BinanceRestClient
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
@@ -104,7 +114,11 @@ class L2Engine:
         order.quantity = quantity
 
         if order.is_stop:
-            trigger_default = self.rules.trigger_buy_stop if order.side is OrderSide.BUY else self.rules.trigger_sell_stop
+            trigger_default = (
+                self.rules.trigger_buy_stop
+                if order.side is OrderSide.BUY
+                else self.rules.trigger_sell_stop
+            )
             order.trigger_side = order.trigger_side or trigger_default
             self._stop_orders[order.order_id] = order
             return
@@ -126,7 +140,9 @@ class L2Engine:
         is_marketable = self._is_marketable(order, limit_price)
 
         if order.type is OrderType.MARKET or is_marketable:
-            aggressive_fills = self.book.consume(order.side, order.remaining, limit_price=limit_price)
+            aggressive_fills = self.book.consume(
+                order.side, order.remaining, limit_price=limit_price
+            )
             filled_qty = sum(qty for _, qty in aggressive_fills)
 
             if order.tif == "FOK" and filled_qty < order.remaining - 1e-12:
@@ -155,7 +171,13 @@ class L2Engine:
         if self._queue_model is not None:
             self._queue_model.add_order(order, book=self.book, ts=ts)
 
-    async def _register_fills(self, order: Order, fills: List[Tuple[float, float]], *, liquidity: str) -> None:
+    async def _register_fills(
+        self,
+        order: Order,
+        fills: List[Tuple[float, float]],
+        *,
+        liquidity: Literal["maker", "taker"],
+    ) -> None:
         last_fill_ts: datetime | None = None
         for price, qty in fills:
             if qty <= 0:
@@ -193,7 +215,7 @@ class L2Engine:
         self._events_processed += 1
         self._last_event_ts = event.ts_event
         if event.type is EventType.DEPTH_UPDATE:
-            payload = event.payload
+            payload: Mapping[str, Any] = event.payload
             update = {
                 "first_update_id": int(payload["first_update_id"]),
                 "final_update_id": int(payload["final_update_id"]),
@@ -263,7 +285,9 @@ class L2Engine:
                 order = self._resting_orders.get(action.order_id)
                 if order is None:
                     continue
-                await self._register_fills(order, [(action.price, action.quantity)], liquidity="maker")
+                await self._register_fills(
+                    order, [(action.price, action.quantity)], liquidity="maker"
+                )
             elif isinstance(action, HazardCancelEvent):
                 order = self._resting_orders.get(action.order_id)
                 if order is None:
@@ -285,7 +309,9 @@ class L2Engine:
         order.mark_cancelled()
         self._resting_orders.pop(order.order_id, None)
         if self._queue_model is not None:
-            self._queue_model.remove(order.order_id, ts=datetime.now(tz=timezone.utc), outcome="cancelled")
+            self._queue_model.remove(
+                order.order_id, ts=datetime.now(tz=timezone.utc), outcome="cancelled"
+            )
         await self.bus.publish("order_updates", order)
 
     async def _evaluate_stop_orders(self, event_ts: datetime) -> None:
@@ -298,7 +324,11 @@ class L2Engine:
             last_price = (best_bid[0] + best_ask[0]) / 2
         triggered: list[Order] = []
         for order_id, order in list(self._stop_orders.items()):
-            trigger_side = order.trigger_side or (self.rules.trigger_buy_stop if order.side is OrderSide.BUY else self.rules.trigger_sell_stop)
+            trigger_side = order.trigger_side or (
+                self.rules.trigger_buy_stop
+                if order.side is OrderSide.BUY
+                else self.rules.trigger_sell_stop
+            )
             compare_price = None
             if trigger_side == "ask":
                 compare_price = best_ask[0] if best_ask else None
