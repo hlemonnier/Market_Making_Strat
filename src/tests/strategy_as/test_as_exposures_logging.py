@@ -1,12 +1,13 @@
 """Tests for exposure logger behaviour."""
+
 from __future__ import annotations
 
+import importlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.types import Order, OrderSide, OrderStatus, OrderType
-import importlib
+from core.types import Order, OrderSide, OrderType
 
 ExposureLogger = importlib.import_module("strategy.as.exposures").ExposureLogger
 

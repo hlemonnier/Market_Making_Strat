@@ -57,6 +57,7 @@ def test_rate_monotonicity_in_delta_spread_and_imbalance():
 
     tight_rate, _ = queue._compute_rates(dict(base_features, delta=1.0, spread=1.0))  # type: ignore[attr-defined]
     wide_rate, _ = queue._compute_rates(dict(base_features, delta=1.0, spread=3.0))  # type: ignore[attr-defined]
+    assert queue.coeffs is not None
     if queue.coeffs.beta_spread >= 0:
         assert wide_rate >= tight_rate
     else:

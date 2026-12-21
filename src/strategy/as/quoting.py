@@ -1,4 +1,5 @@
 """Quote computation helpers for Avellaneda–Stoikov V1."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ def reservation_price(
     gamma = max(gamma, 1e-8)
     tau = max(tau, 1e-6)
     sigma_abs = max(sigma_abs, 0.0)
-    shift = inventory * gamma * (sigma_abs ** 2) * tau
+    shift = inventory * gamma * (sigma_abs**2) * tau
     max_shift = config.max_shift_ticks * config.tick_size
     if shift > max_shift:
         shift = max_shift
@@ -72,7 +73,7 @@ def optimal_half_spread(
     sigma_abs = max(sigma_abs, 0.0)
 
     intrinsic = (1.0 / gamma) * log(1.0 + gamma / hazard_k)
-    diffusion = 0.5 * gamma * (sigma_abs ** 2) * tau
+    diffusion = 0.5 * gamma * (sigma_abs**2) * tau
     half_spread = (intrinsic + diffusion) * max(config.spread_scale, 0.1)
 
     min_spread = config.min_spread_ticks * config.tick_size
@@ -92,7 +93,7 @@ def make_quote_candidates(
     half_spread: float,
     config: QuoteConfig,
     custom_prices: Mapping[OrderSide, float] | None = None,
-    metadata: Mapping[OrderSide, dict[str, float | str]] | None = None,
+    metadata: Mapping[OrderSide, Mapping[str, float | str]] | None = None,
 ) -> Iterable[QuoteCandidate]:
     """Build quantised quote candidates for each side."""
 
@@ -125,7 +126,7 @@ def make_quote_candidates(
             delta_ticks=delta_ticks,
             reservation=reservation,
             half_spread=half_spread,
-            metadata=meta,
+            metadata=dict(meta) if meta is not None else None,
         )
 
 

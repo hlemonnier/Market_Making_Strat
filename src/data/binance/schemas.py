@@ -1,4 +1,5 @@
 """Pydantic models translating Binance payloads into domain types."""
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -76,7 +77,7 @@ class BookTickerPayload(BaseModel):
 
     def to_event(self, venue: str) -> MarketDataEvent:
         payload = self.model_dump(mode="python")
-        event_ts = self.transaction_time or self.event_time
+        event_ts: int | datetime | None = self.transaction_time or self.event_time
         if event_ts is None:
             event_ts = datetime.now(timezone.utc)
         ingest_ts = self.event_time or self.transaction_time or event_ts
@@ -85,9 +86,7 @@ class BookTickerPayload(BaseModel):
             symbol=self.symbol,
             venue=venue,
             ts_event=_to_datetime(event_ts) if isinstance(event_ts, (int, float)) else event_ts,
-            ts_ingest=_to_datetime(ingest_ts)
-            if isinstance(ingest_ts, (int, float))
-            else event_ts,
+            ts_ingest=_to_datetime(ingest_ts) if isinstance(ingest_ts, (int, float)) else ingest_ts,
             payload=payload,
         )
 
@@ -103,7 +102,7 @@ class DepthUpdatePayload(BaseModel):
     asks: list[list[str]] = Field(alias="a")
 
     def to_event(self, venue: str) -> MarketDataEvent:
-        payload = {
+        payload: dict[str, object] = {
             "first_update_id": self.first_update_id,
             "final_update_id": self.final_update_id,
             "previous_final_update_id": self.previous_final_update_id,
@@ -120,7 +119,9 @@ class DepthUpdatePayload(BaseModel):
         )
 
 
-_PAYLOAD_FACTORIES: Dict[str, Callable[[dict[str, Any]], BaseModel]] = {
+_Payload = TradePayload | AggTradePayload | BookTickerPayload | DepthUpdatePayload
+
+_PAYLOAD_FACTORIES: Dict[str, Callable[[dict[str, Any]], _Payload]] = {
     "trade": TradePayload.model_validate,
     "aggTrade": AggTradePayload.model_validate,
     "bookTicker": BookTickerPayload.model_validate,

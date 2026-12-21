@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from simulator.book import OrderBook, OrderBookOutOfSync
 from core.types import OrderSide
+from simulator.book import OrderBook, OrderBookOutOfSync
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
@@ -35,9 +35,9 @@ def _assert_book_invariants(book: OrderBook) -> None:
         if not prices:
             continue
         if side is OrderSide.BUY:
-            assert book.best_bid()[0] == max(prices)
+            assert best_bid is not None and best_bid[0] == max(prices)
         else:
-            assert book.best_ask()[0] == min(prices)
+            assert best_ask is not None and best_ask[0] == min(prices)
 
 
 def test_bootstrap_and_resync_sequence():

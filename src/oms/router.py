@@ -1,4 +1,5 @@
 """Order router stub."""
+
 from __future__ import annotations
 
 from typing import Awaitable, Callable

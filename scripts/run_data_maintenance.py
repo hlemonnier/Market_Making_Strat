@@ -1,4 +1,5 @@
 """Database retention, partition management, and vacuum tooling."""
+
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +12,6 @@ from sqlalchemy import text
 
 from core.config import get_app_config
 from data.storage.db import create_async_engine
-
 
 app = typer.Typer(help="Data engineering tasks for market data storage.")
 
@@ -30,7 +30,7 @@ def _iso_start_end(target: date) -> tuple[str, str]:
 
 
 def _quote_ident(identifier: str) -> str:
-    return f'"{identifier.replace("\"", "\"\"")}"'
+    return '"' + identifier.replace('"', '""') + '"'
 
 
 @app.command("retention")

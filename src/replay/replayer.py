@@ -1,4 +1,5 @@
 """Replay market data events from storage into the event bus."""
+
 from __future__ import annotations
 
 import asyncio
@@ -7,12 +8,12 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, List, Mapping, Tuple
+from typing import Any, AsyncIterator, Iterable, List, Mapping, Protocol, Tuple
+from uuid import UUID, uuid4
 
 from core.config import AppConfig, Settings
 from core.eventbus import EventBus
-from core.types import EventType, MarketDataEvent
-from data.storage.repo import MarketDataRepository
+from core.types import EventType, MarketDataEvent, MarketMessage
 from simulator.book import OrderBook, OrderBookOutOfSync
 
 LOGGER = logging.getLogger(__name__)
@@ -33,41 +34,104 @@ def _float_ladder(levels: Iterable[Iterable[Any]]) -> List[Tuple[float, float]]:
     return ladder
 
 
-@dataclass(slots=True)
+class ReplayRepository(Protocol):
+    """Storage operations used while replaying recorded market data."""
+
+    async def register_run(
+        self,
+        *,
+        run_uuid: UUID,
+        started_at: datetime,
+        symbol: str,
+        mode: str,
+        deterministic: bool,
+        global_seed: str | None,
+        hazard_fit_id: int | None,
+        code_rev: str | None,
+        config_hash: str | None,
+        notes: str | None = None,
+    ) -> int: ...
+
+    async def complete_run(self, run_uuid: UUID, *, ended_at: datetime) -> None: ...
+
+    async def get_last_snapshot_before(
+        self, symbol: str, ts: datetime | None
+    ) -> Mapping[str, Any] | None: ...
+
+    def iter_l2_diffs_from_u(
+        self, symbol: str, u_min: int, /, *, start_ts: datetime | None, end_ts: datetime | None
+    ) -> AsyncIterator[Mapping[str, Any]]: ...
+
+    def iter_trades(
+        self, symbol: str, /, *, start_ts: datetime | None, end_ts: datetime | None
+    ) -> AsyncIterator[Mapping[str, Any]]: ...
+
+    def iter_bbo(
+        self, symbol: str, /, *, start_ts: datetime | None, end_ts: datetime | None
+    ) -> AsyncIterator[Mapping[str, Any]]: ...
+
+
+@dataclass(slots=True, init=False)
 class MarketDataReplayer:
     """Sequentially emit events from persisted storage onto the bus."""
 
     settings: Settings
-    repo: MarketDataRepository
-    bus: EventBus[MarketDataEvent]
-    config: AppConfig | None = None
+    repo: ReplayRepository
+    bus: EventBus[MarketMessage]
+    config: AppConfig
 
-    def __post_init__(self) -> None:
-        if self.config is None:
-            self.config = self.settings.app
+    def __init__(
+        self,
+        settings: Settings,
+        repo: ReplayRepository,
+        bus: EventBus[MarketMessage],
+        config: AppConfig | None = None,
+    ) -> None:
+        self.settings = settings
+        self.repo = repo
+        self.bus = bus
+        self.config = config if config is not None else settings.app
 
     async def run(self) -> None:
         config_hash = hashlib.sha256(
             json.dumps(self.settings.paper, default=str, sort_keys=True).encode("utf-8")
         ).hexdigest()
+        run_uuid = uuid4()
+        registered = False
         try:
             await self.repo.register_run(
+                run_uuid=run_uuid,
+                started_at=datetime.now(timezone.utc),
                 symbol=",".join(self.config.symbol_list),
                 mode="replay",
                 deterministic=self.config.deterministic,
-                global_seed=str(self.config.global_seed) if self.config.global_seed is not None else None,
+                global_seed=(
+                    str(self.config.global_seed) if self.config.global_seed is not None else None
+                ),
                 hazard_fit_id=None,
                 code_rev=None,
                 config_hash=config_hash,
                 notes=None,
             )
+            registered = True
         except Exception:  # pragma: no cover - operational log
             LOGGER.exception("Unable to register replay run metadata")
 
-        tasks = [asyncio.create_task(self._run_symbol(symbol)) for symbol in self.config.symbol_list]
-        if not tasks:
-            tasks = [asyncio.create_task(self._run_symbol(self.settings.symbol))]
-        await asyncio.gather(*tasks)
+        symbols = self.config.symbol_list or [self.settings.symbol]
+        tasks = [asyncio.create_task(self._run_symbol(symbol)) for symbol in symbols]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            # gather propagates the first exception before sibling readers finish.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if registered:
+                try:
+                    await self.repo.complete_run(run_uuid, ended_at=datetime.now(timezone.utc))
+                except Exception:
+                    LOGGER.exception("Unable to close replay run metadata")
 
     async def _run_symbol(self, symbol: str) -> None:
         start_ts = self.config.replay_from
@@ -81,11 +145,20 @@ class MarketDataReplayer:
             last_update_id = snapshot["last_update_id"]
             await self._apply_snapshot(book, symbol, snapshot)
 
-        depth_rows = [row async for row in self.repo.iter_l2_diffs_from_u(symbol, last_update_id or 0, start_ts=start_ts, end_ts=end_ts)]
-        trade_rows = [row async for row in self.repo.iter_trades(symbol, start_ts=start_ts, end_ts=end_ts)]
-        bbo_rows = [row async for row in self.repo.iter_bbo(symbol, start_ts=start_ts, end_ts=end_ts)]
+        depth_rows = [
+            row
+            async for row in self.repo.iter_l2_diffs_from_u(
+                symbol, last_update_id or 0, start_ts=start_ts, end_ts=end_ts
+            )
+        ]
+        trade_rows = [
+            row async for row in self.repo.iter_trades(symbol, start_ts=start_ts, end_ts=end_ts)
+        ]
+        bbo_rows = [
+            row async for row in self.repo.iter_bbo(symbol, start_ts=start_ts, end_ts=end_ts)
+        ]
 
-        events: list[tuple[datetime, str, dict[str, Any]]] = []
+        events: list[tuple[datetime, str, Mapping[str, Any]]] = []
         for row in depth_rows:
             events.append((row["ts"], "diff", row))
         for row in trade_rows:
@@ -96,7 +169,11 @@ class MarketDataReplayer:
 
         last_ts: datetime | None = None
         for ts, kind, row in events:
-            if not self.config.deterministic and last_ts is not None and self.config.replay_speed > 0:
+            if (
+                not self.config.deterministic
+                and last_ts is not None
+                and self.config.replay_speed > 0
+            ):
                 delta = (ts - last_ts).total_seconds() / self.config.replay_speed
                 if delta > 0:
                     await asyncio.sleep(delta)
@@ -109,11 +186,15 @@ class MarketDataReplayer:
             elif kind == "bbo":
                 await self._emit_bbo(symbol, row)
 
-    async def _apply_snapshot(self, book: OrderBook, symbol: str, snapshot: Mapping[str, Any]) -> None:
+    async def _apply_snapshot(
+        self, book: OrderBook, symbol: str, snapshot: Mapping[str, Any]
+    ) -> None:
         bids = _float_ladder(snapshot.get("bids", []))
         asks = _float_ladder(snapshot.get("asks", []))
         ts_snapshot = snapshot.get("ts_snapshot") or snapshot.get("ts")
-        ts_snapshot = ts_snapshot if isinstance(ts_snapshot, datetime) else _ensure_datetime(ts_snapshot)
+        ts_snapshot = (
+            ts_snapshot if isinstance(ts_snapshot, datetime) else _ensure_datetime(ts_snapshot)
+        )
         book.apply_snapshot(bids=bids, asks=asks, last_update_id=int(snapshot["last_update_id"]))
 
         message = {
@@ -151,24 +232,28 @@ class MarketDataReplayer:
             "asks": asks,
         }
         try:
-            book.buffer_depth_update({
-                "first_update_id": row["u_from"],
-                "final_update_id": row["u_to"],
-                "bids": bids,
-                "asks": asks,
-            })
+            book.buffer_depth_update(
+                {
+                    "first_update_id": row["u_from"],
+                    "final_update_id": row["u_to"],
+                    "bids": bids,
+                    "asks": asks,
+                }
+            )
         except OrderBookOutOfSync:
             LOGGER.warning("Order book out of sync for %s at %s; resyncing", symbol, ts)
             snapshot = await self.repo.get_last_snapshot_before(symbol, ts)
             if snapshot:
                 await self._apply_snapshot(book, symbol, snapshot)
                 try:
-                    book.buffer_depth_update({
-                        "first_update_id": row["u_from"],
-                        "final_update_id": row["u_to"],
-                        "bids": bids,
-                        "asks": asks,
-                    })
+                    book.buffer_depth_update(
+                        {
+                            "first_update_id": row["u_from"],
+                            "final_update_id": row["u_to"],
+                            "bids": bids,
+                            "asks": asks,
+                        }
+                    )
                 except OrderBookOutOfSync:
                     LOGGER.error("Unable to resync order book for %s", symbol)
             else:

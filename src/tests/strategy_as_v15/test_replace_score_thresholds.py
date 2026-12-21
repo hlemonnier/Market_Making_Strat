@@ -1,14 +1,16 @@
 """Validate replacement scoring gate and replace-saving counter."""
+
 from __future__ import annotations
 
+import importlib
 from datetime import datetime, timedelta, timezone
 from typing import List, Tuple
 
-import importlib
 import pytest
 
 from core.types import OrderSide
 from oms.orders import OrderManager
+from tests.strategy_contracts import Snapshot
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 features_mod = importlib.import_module("strategy.as.features")
@@ -30,7 +32,9 @@ class DummyBus:
 
 
 class DummyExposures:
-    def start(self, *, order, delta_ticks: int, mid: float | None) -> None:  # pragma: no cover - noop
+    def start(
+        self, *, order, delta_ticks: int, mid: float | None
+    ) -> None:  # pragma: no cover - noop
         return None
 
     async def stop(self, *, order_id: str, ts_end) -> None:  # pragma: no cover - noop
@@ -49,7 +53,7 @@ class DummyInventory:
         self.cancels.append(ts)
 
 
-def _snapshot(**overrides: object) -> FeatureSnapshot:
+def _snapshot(**overrides: object) -> Snapshot:
     defaults = dict(
         mid=100.05,
         prev_mid=100.05,

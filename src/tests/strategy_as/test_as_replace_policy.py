@@ -1,6 +1,8 @@
 """Behaviour tests for the quote router (replace thresholds & TTL)."""
+
 from __future__ import annotations
 
+import importlib
 from datetime import datetime, timedelta, timezone
 from typing import List, Tuple
 
@@ -8,7 +10,6 @@ import pytest
 
 from core.types import OrderSide
 from oms.orders import OrderManager
-import importlib
 
 router_mod = importlib.import_module("strategy.as.router")
 quoting_mod = importlib.import_module("strategy.as.quoting")
@@ -144,6 +145,8 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
         mid_velocity=0.0,
         ts=now + timedelta(milliseconds=3000),
     )
-    await router.process(quotes=[updated], now=now + timedelta(milliseconds=3000), mid=100.05, snapshot=ttl_snapshot)
+    await router.process(
+        quotes=[updated], now=now + timedelta(milliseconds=3000), mid=100.05, snapshot=ttl_snapshot
+    )
     assert [topic for topic, _ in bus.messages] == ["order_cancel", "orders_in"]
     assert len(inventory.cancels) >= 2

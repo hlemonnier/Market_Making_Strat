@@ -1,15 +1,14 @@
 """Exposure logging for passive quotes."""
+
 from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from statistics import mean
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from core.types import Order, OrderSide
-from typing import Optional
-
 from data.storage.repo import MarketDataRepository
 
 

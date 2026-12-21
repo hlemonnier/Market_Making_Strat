@@ -1,4 +1,5 @@
 """Derived metrics from exposure and fill data."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

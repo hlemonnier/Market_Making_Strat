@@ -8,20 +8,27 @@ import pytest
 from typer.testing import CliRunner
 
 from calibration.dataset_builder import HazardDatasetBuilder
-from calibration.hazard_fit import HazardFitter
 from calibration.hazard_eval import HazardEvaluator
+from calibration.hazard_fit import HazardFitter
 from core.config import Settings, get_app_config
 from core.types import OrderSide
 from scripts import run_hazard_offline
 
 
 class _FakeRepo:
-    def __init__(self, snapshot: Mapping[str, Any], diffs: Iterable[Mapping[str, Any]], trades: Iterable[Mapping[str, Any]]):
+    def __init__(
+        self,
+        snapshot: Mapping[str, Any],
+        diffs: Iterable[Mapping[str, Any]],
+        trades: Iterable[Mapping[str, Any]],
+    ):
         self._snapshot = snapshot
         self._diffs = list(diffs)
         self._trades = list(trades)
 
-    async def get_last_snapshot_before(self, symbol: str, ts: datetime | None) -> Mapping[str, Any] | None:
+    async def get_last_snapshot_before(
+        self, symbol: str, ts: datetime | None
+    ) -> Mapping[str, Any] | None:
         return self._snapshot
 
     async def iter_l2_diffs_from_u(
@@ -163,7 +170,9 @@ def test_cli_invokes_pipeline(monkeypatch):
             self.engine = DummyEngine()
 
     monkeypatch.setattr(run_hazard_offline, "run_pipeline", fake_run_pipeline)
-    monkeypatch.setattr(run_hazard_offline, "MarketDataRepository", lambda settings: DummyRepo(settings))
+    monkeypatch.setattr(
+        run_hazard_offline, "MarketDataRepository", lambda settings: DummyRepo(settings)
+    )
 
     runner = CliRunner()
     result = runner.invoke(

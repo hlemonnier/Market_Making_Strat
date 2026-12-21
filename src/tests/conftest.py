@@ -1,4 +1,5 @@
 """Test configuration ensuring project sources are importable from any cwd."""
+
 from __future__ import annotations
 
 import sys

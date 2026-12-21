@@ -1,36 +1,31 @@
 """Real-time ingestion loop for Binance WebSocket feeds."""
+
 from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
-import sys
-from typing import Any
-
-ROOT = Path(__file__).resolve().parents[1]
-SRC_PATH = ROOT / "src"
-if str(SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(SRC_PATH))
 
 import typer
 
 from core.config import Settings
 from core.eventbus import EventBus
-from core.types import EventType, MarketDataEvent
+from core.types import MarketDataEvent, MarketMessage
 from data.binance.ws_stream import BinanceWebSocketStream
 from data.storage.repo import MarketDataRepository
 
 app = typer.Typer(help="Stream Binance websockets, persist into Postgres, and print BBO updates.")
 
 
-async def _print_bbo(message: dict[str, Any]) -> None:
+async def _print_bbo(message: MarketMessage) -> None:
+    assert not isinstance(message, MarketDataEvent)
     typer.echo(
         f"[{message['symbol']}] bid={message['bid']} ({message['bid_sz']}) | "
         f"ask={message['ask']} ({message['ask_sz']})"
     )
 
 
-async def _debug_market_event(event: MarketDataEvent) -> None:
+async def _debug_market_event(event: MarketMessage) -> None:
+    assert isinstance(event, MarketDataEvent)
     typer.echo(f"[market_data] {event.type.value} {event.payload}")
 
 
@@ -55,12 +50,14 @@ def main(
     symbol_list = [symbol.upper() for symbol in (symbols or ["BTCUSDC"])]
 
     if verbose:
-        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+        logging.basicConfig(
+            level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+        )
     typer.echo("Starting Binance stream for: {}".format(", ".join(symbol_list)))
 
     async def _run() -> None:
         settings = Settings.load(venue, symbol=symbol_list[0])
-        bus: EventBus[MarketDataEvent] = EventBus()
+        bus: EventBus[MarketMessage] = EventBus()
         repo = MarketDataRepository(settings=settings)
         try:
             for sym in symbol_list:

@@ -1,4 +1,5 @@
 """Thin async REST client for Binance historical data."""
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -17,7 +18,9 @@ class BinanceRestClient:
         self.settings = settings
         self.symbol = symbol
         rest_cfg = settings.venue_config.get("rest", {})
-        base_url = rest_cfg.get("base_url", settings.venue_config.get("api_base", "https://api.binance.com"))
+        base_url = rest_cfg.get(
+            "base_url", settings.venue_config.get("api_base", "https://api.binance.com")
+        )
         self._client = httpx.AsyncClient(base_url=base_url, timeout=15.0)
 
     async def backfill(

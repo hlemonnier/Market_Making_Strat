@@ -1,4 +1,5 @@
 """Run KPI aggregation utilities."""
+
 from __future__ import annotations
 
 import csv
@@ -10,8 +11,8 @@ from pathlib import Path
 from statistics import pstdev
 from typing import Any, Iterable, Mapping, Sequence
 
-from core.types import OrderSide
 from analytics.report import render_html_report
+from core.types import OrderSide
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -174,9 +175,13 @@ class KPIAggregator:
         orders = await self.repo.fetch_orders_by_run(self.run_uuid)
         fills = await self.repo.fetch_fills_by_run(self.run_uuid)
         exposures = await self.repo.fetch_exposures_by_run(self.run_uuid)
-        bbo_rows = await self.repo.fetch_bbo_rows(self.symbol, start_ts=self.started_at, end_ts=self.ended_at)
+        bbo_rows = await self.repo.fetch_bbo_rows(
+            self.symbol, start_ts=self.started_at, end_ts=self.ended_at
+        )
         run_row = await self.repo.get_run(self.run_uuid)
-        l2_stats = await self.repo.count_l2_diff_events(self.symbol, start_ts=self.started_at, end_ts=self.ended_at)
+        l2_stats = await self.repo.count_l2_diff_events(
+            self.symbol, start_ts=self.started_at, end_ts=self.ended_at
+        )
 
         if l2_stats and "l2_events_count" not in self.runtime_stats:
             self.runtime_stats["l2_events_count"] = l2_stats.get("diffs")
@@ -241,7 +246,11 @@ class KPIAggregator:
         hazard_fit_id = run_row.get("hazard_fit_id") if run_row else None
         code_rev = run_row.get("code_rev") if run_row else None
         config_hash = run_row.get("config_hash") if run_row else None
-        hazard_mode = self.hazard_mode or self.config.get("hazard_mode") or self.runtime_stats.get("hazard_mode")
+        hazard_mode = (
+            self.hazard_mode
+            or self.config.get("hazard_mode")
+            or self.runtime_stats.get("hazard_mode")
+        )
         return {
             "mode": self.mode,
             "symbol": self.symbol,
@@ -274,8 +283,14 @@ class KPIAggregator:
         prev_bid_sz: float | None = None
         prev_ask_sz: float | None = None
         crossed = 0
-        quote_cfg = self.config.get("quote", {}) if isinstance(self.config.get("quote"), Mapping) else {}
-        symbol_meta = quote_cfg.get("symbol_meta", {}) if isinstance(quote_cfg.get("symbol_meta"), Mapping) else {}
+        quote_cfg = (
+            self.config.get("quote", {}) if isinstance(self.config.get("quote"), Mapping) else {}
+        )
+        symbol_meta = (
+            quote_cfg.get("symbol_meta", {})
+            if isinstance(quote_cfg.get("symbol_meta"), Mapping)
+            else {}
+        )
         base_tick_size = _to_float(
             symbol_meta.get("tick_size")
             or self.config.get("tick_size")
@@ -365,7 +380,9 @@ class KPIAggregator:
         avg_ttf_ms_by_delta = self.runtime_stats.get("ttf_ms_by_delta", {})
         orders_replaced = int(self.runtime_stats.get("orders_replaced", 0))
         replace_filled = int(self.runtime_stats.get("orders_replaced_filled", 0))
-        replace_efficiency_pct = _ratio_pct(replace_filled, orders_replaced) if orders_replaced else None
+        replace_efficiency_pct = (
+            _ratio_pct(replace_filled, orders_replaced) if orders_replaced else None
+        )
         replaces_saved = self.runtime_stats.get("replaces_saved")
         maker_share_window = self.runtime_stats.get("maker_share_pct_5m")
         toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_mean")
@@ -373,7 +390,9 @@ class KPIAggregator:
         strategy = {
             "exposures_count": len(exposures),
             "time_exposed_s_total": sum(exposure_durations) if exposure_durations else 0.0,
-            "time_exposed_s_p50": _percentile(exposure_durations, 50) if exposure_durations else None,
+            "time_exposed_s_p50": (
+                _percentile(exposure_durations, 50) if exposure_durations else None
+            ),
             "fill_ratio_by_delta": fill_ratio_by_delta,
             "avg_ttf_ms_by_delta": {str(k): v for k, v in avg_ttf_ms_by_delta.items()},
             "orders_submitted": orders_submitted,
@@ -408,7 +427,7 @@ class KPIAggregator:
         drawdown = 0.0
         inventory_path: list[float] = []
 
-        fills_sorted = sorted(fills, key=lambda row: row.get("ts"))
+        fills_sorted = sorted(fills, key=lambda row: row["ts"])
         for row in fills_sorted:
             qty = _to_float(row.get("qty"))
             price = _to_float(row.get("px"))
@@ -571,7 +590,11 @@ class KPIAggregator:
             status = "FAIL"
 
         cancels_per_min = strategy.get("cancels_per_min") or 0.0
-        kill_cfg = self.config.get("risk", {}).get("kill_switch", {}) if isinstance(self.config.get("risk"), Mapping) else {}
+        kill_cfg = (
+            self.config.get("risk", {}).get("kill_switch", {})
+            if isinstance(self.config.get("risk"), Mapping)
+            else {}
+        )
         cancel_threshold = float(kill_cfg.get("max_cancels_per_min", 120.0))
         if cancels_per_min > cancel_threshold and status != "FAIL":
             issues.append("cancels_per_min_high")

@@ -1,15 +1,16 @@
 """Wire the Avellaneda–Stoikov strategy to the paper engine."""
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import os
+import signal
 import sys
 from collections import deque
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-import signal
 from typing import Optional
 
 try:
@@ -30,20 +31,18 @@ except ImportError:  # pragma: no cover - optional dependency
     box = None  # type: ignore[assignment]
     RICH_AVAILABLE = False
 
-ROOT = Path(__file__).resolve().parents[1]
-SRC_PATH = ROOT / "src"
-if str(SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(SRC_PATH))
 
+import importlib
 
 import typer
 
 from accounting.reporting import MultiSessionAccounting
 from analytics import KPIAggregator
+from calibration.as_autocal import ASAutoCalibrator
 from core.config import AppConfig, Settings, get_app_config
-from core.run import RunManager
 from core.eventbus import EventBus
-from core.types import MarketDataEvent, OrderSide
+from core.run import RunManager
+from core.types import MarketMessage, OrderSide
 from data.binance.ws_stream import BinanceWebSocketStream
 from data.storage.repo import MarketDataRepository
 from data.storage.sinks import TradingSink
@@ -51,9 +50,8 @@ from replay.replayer import MarketDataReplayer
 from simulator.l1_engine import L1Engine
 from simulator.l2_engine import L2Engine
 from simulator.rules import PaperRules
-from calibration.as_autocal import ASAutoCalibrator
-import importlib
 
+ROOT = Path(__file__).resolve().parents[1]
 _as_module = importlib.import_module("strategy.as.controller")
 AvellanedaStoikovV1 = getattr(_as_module, "AvellanedaStoikovV1")
 load_strategy_config = getattr(_as_module, "load_strategy_config")
@@ -141,14 +139,18 @@ def main(
         settings = Settings.load(venue, symbol=effective_symbol)
         db_enabled = settings.database_enabled
         if not db_enabled and not stream:
-            raise typer.BadParameter("Replay mode (--no-stream) requires database persistence (enable db_enabled).")
-        bus: EventBus[MarketDataEvent] = EventBus()
+            raise typer.BadParameter(
+                "Replay mode (--no-stream) requires database persistence (enable db_enabled)."
+            )
+        bus: EventBus[MarketMessage] = EventBus()
         rules = PaperRules.from_settings(settings, symbol=effective_symbol)
         repo: MarketDataRepository | None = None
         if db_enabled:
             repo = MarketDataRepository(settings=settings)
         else:
-            typer.secho("Database disabled: running without persistence or KPI exports.", fg="yellow")
+            typer.secho(
+                "Database disabled: running without persistence or KPI exports.", fg="yellow"
+            )
 
         strategy_config_path = ROOT / "configs" / "strategy" / "as.yml"
         strat_cfg = load_strategy_config(strategy_config_path)
@@ -156,7 +158,9 @@ def main(
         if "refresh_ms" not in strat_cfg:
             strat_cfg["refresh_ms"] = 100
 
-        autocal_cfg = strat_cfg.get("autocal", {}) if isinstance(strat_cfg.get("autocal"), dict) else {}
+        autocal_cfg = (
+            strat_cfg.get("autocal", {}) if isinstance(strat_cfg.get("autocal"), dict) else {}
+        )
         effective_autocal_interval = autocal_interval
         effective_autocal_window = autocal_window
         effective_autocal_fill_target = autocal_fill_target
@@ -164,8 +168,12 @@ def main(
         if effective_autocal_interval <= 0 and autocal_cfg.get("enable"):
             effective_autocal_interval = int(autocal_cfg.get("interval_s", 900))
             effective_autocal_window = int(autocal_cfg.get("window_s", effective_autocal_window))
-            effective_autocal_fill_target = float(autocal_cfg.get("fill_ratio_target", effective_autocal_fill_target))
-            effective_autocal_ticks_target = float(autocal_cfg.get("ticks_target", effective_autocal_ticks_target))
+            effective_autocal_fill_target = float(
+                autocal_cfg.get("fill_ratio_target", effective_autocal_fill_target)
+            )
+            effective_autocal_ticks_target = float(
+                autocal_cfg.get("ticks_target", effective_autocal_ticks_target)
+            )
 
         mode = "live" if stream else "replay"
         run_manager = RunManager(
@@ -178,7 +186,9 @@ def main(
         )
         await run_manager.register()
         symbol_meta = settings.symbol_meta or {}
-        run_manager.update_stats(tick_size=symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode)
+        run_manager.update_stats(
+            tick_size=symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode
+        )
 
         TradingSink(repo=repo, bus=bus, run_id=run_manager.run_id)
 
@@ -187,20 +197,23 @@ def main(
         replay_task: asyncio.Task[None] | None = None
 
         if stream:
-            ws_stream = BinanceWebSocketStream(settings=settings, symbols=[effective_symbol], bus=bus, repo=repo)
+            ws_stream = BinanceWebSocketStream(
+                settings=settings, symbols=[effective_symbol], bus=bus, repo=repo
+            )
         else:
             from_dt = _parse_iso8601(from_ts)
             to_dt = _parse_iso8601(to_ts)
-            update_data: dict[str, object] = {"symbols": [effective_symbol], "replay_speed": replay_speed}
+            update_data: dict[str, object] = {
+                "symbols": [effective_symbol],
+                "replay_speed": replay_speed,
+            }
             if from_dt is not None:
                 update_data["replay_from"] = from_dt
             if to_dt is not None:
                 update_data["replay_to"] = to_dt
             app_cfg: AppConfig = settings.app.model_copy(update=update_data)
             replayer = MarketDataReplayer(settings=settings, repo=repo, bus=bus, config=app_cfg)
-            run_manager.update_stats(
-                replay={"from": from_dt, "to": to_dt, "speed": replay_speed}
-            )
+            run_manager.update_stats(replay={"from": from_dt, "to": to_dt, "speed": replay_speed})
 
         engine_cls = L2Engine if rules.fill_mode.upper() == "L2" else L1Engine
         engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=effective_symbol)
@@ -292,7 +305,6 @@ def main(
             )
 
         bus.subscribe("fills", _log_fill)
-
 
         async def _pnl_printer() -> None:
             force_tty = os.environ.get("MM_FORCE_TTY", "").strip().lower() in {
@@ -433,6 +445,7 @@ def main(
                 if not stop_event.is_set():
                     stop_reason["value"] = sig_name
                     stop_event.set()
+
             return _handler
 
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -444,6 +457,7 @@ def main(
                 registered_signals.append(sig)
 
         if replay_task is not None:
+
             def _on_replay_done(_task: asyncio.Task[None]) -> None:
                 if not stop_event.is_set():
                     stop_reason["value"] = "replay_complete"
@@ -479,7 +493,11 @@ def main(
                 task.cancel()
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        errors = [exc for exc in results if isinstance(exc, Exception) and not isinstance(exc, asyncio.CancelledError)]
+        errors = [
+            exc
+            for exc in results
+            if isinstance(exc, Exception) and not isinstance(exc, asyncio.CancelledError)
+        ]
 
         if ws_stream is not None:
             await ws_stream.stop()
@@ -499,7 +517,9 @@ def main(
         controller_metrics = controller.metrics_snapshot()
         runtime_stats: dict[str, object] = {}
         runtime_stats.update(controller_metrics)
-        hazard_cfg = strat_cfg.get("hazard", {}) if isinstance(strat_cfg.get("hazard"), dict) else {}
+        hazard_cfg = (
+            strat_cfg.get("hazard", {}) if isinstance(strat_cfg.get("hazard"), dict) else {}
+        )
         hazard_kpi_enabled = bool(hazard_cfg.get("kpi_enabled", True))
         if engine_metrics:
             runtime_stats.update({k: v for k, v in engine_metrics.items() if k != "hazard"})
@@ -524,7 +544,9 @@ def main(
 
         start_label = run_manager.started_at.astimezone(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
         symbol_upper = effective_symbol.upper()
-        output_dir = ROOT / "logs" / "kpi" / f"{start_label}__{symbol_upper}__{mode}__{run_manager.run_id}"
+        output_dir = (
+            ROOT / "logs" / "kpi" / f"{start_label}__{symbol_upper}__{mode}__{run_manager.run_id}"
+        )
 
         summary = None
         if repo is not None:

@@ -1,14 +1,24 @@
 """Level-1 paper matching engine."""
+
 from __future__ import annotations
 
 import asyncio
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any, Literal, Mapping
 
 from core.config import Settings
 from core.eventbus import EventBus
-from core.types import CancelRequest, EventType, Fill, MarketDataEvent, Order, OrderSide, OrderStatus, OrderType
+from core.types import (
+    CancelRequest,
+    EventType,
+    Fill,
+    MarketDataEvent,
+    Order,
+    OrderSide,
+    OrderType,
+)
 from oms.fees import maker_fee, taker_fee
 from simulator.book import OrderBook
 from simulator.rules import PaperRules
@@ -42,7 +52,7 @@ class L1Engine:
             return
         self._events_processed += 1
         if event.type is EventType.BOOK_TICKER:
-            payload = event.payload
+            payload: Mapping[str, Any] = event.payload
             bid_price = float(payload.get("bid_price", 0.0))
             bid_qty = float(payload.get("bid_qty", 0.0))
             ask_price = float(payload.get("ask_price", 0.0))
@@ -56,11 +66,15 @@ class L1Engine:
 
     async def _handle_order(self, order: Order) -> None:
         if order.is_stop:
-            default_trigger = self.rules.trigger_buy_stop if order.side is OrderSide.BUY else self.rules.trigger_sell_stop
+            default_trigger = (
+                self.rules.trigger_buy_stop
+                if order.side is OrderSide.BUY
+                else self.rules.trigger_sell_stop
+            )
             order.trigger_side = order.trigger_side or default_trigger
             self._stop_orders[order.order_id] = order
             return
-        if order.order_id in getattr(self, "_pending_cancels", set()):
+        if order.order_id in self._pending_cancels:
             self._pending_cancels.remove(order.order_id)
             order.mark_cancelled()
             await self.bus.publish("order_updates", order)
@@ -90,7 +104,9 @@ class L1Engine:
         for order_id in list(self._stop_orders.keys()):
             order = self._stop_orders[order_id]
             trigger_side = order.trigger_side or (
-                self.rules.trigger_buy_stop if order.side is OrderSide.BUY else self.rules.trigger_sell_stop
+                self.rules.trigger_buy_stop
+                if order.side is OrderSide.BUY
+                else self.rules.trigger_sell_stop
             )
             trigger_price = trigger_context.get(trigger_side)
             if trigger_price is None or order.stop_price is None:
@@ -142,7 +158,7 @@ class L1Engine:
             await asyncio.sleep(latency / 1000)
 
         notional = abs(fill_price * fill_qty)
-        liquidity = "taker"
+        liquidity: Literal["maker", "taker"] = "taker"
         fee = taker_fee(notional, self.rules.taker_fee_bps)
         if resting and self.rules.maker_fill_ratio > 0.0:
             if random.random() < self.rules.maker_fill_ratio:
@@ -169,14 +185,12 @@ class L1Engine:
     async def _on_cancel_request(self, request: CancelRequest) -> None:
         order = self._resting_orders.pop(request.order_id, None)
         if order is None:
-            pending = getattr(self, "_pending_cancels", set())
-            pending.add(request.order_id)
-            self._pending_cancels = pending
+            self._pending_cancels.add(request.order_id)
             return
         order.mark_cancelled()
         await self.bus.publish("order_updates", order)
 
-    def metrics_snapshot(self) -> dict[str, float | int | dict[str, object]]:
+    def metrics_snapshot(self) -> dict[str, float | int | dict[str, object] | None]:
         return {
             "events_processed": self._events_processed,
             "resync_count": 0,

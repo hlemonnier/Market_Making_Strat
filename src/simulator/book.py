@@ -1,4 +1,5 @@
 """Local order book utilities for the paper simulator."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -101,7 +102,9 @@ class OrderBook:
             # Overlaps entirely but does not advance sequence – drop silently.
             return
 
-    def _apply_depth_levels(self, levels: Iterable[Tuple[float, float]], *, side: OrderSide) -> None:
+    def _apply_depth_levels(
+        self, levels: Iterable[Tuple[float, float]], *, side: OrderSide
+    ) -> None:
         book = self.bids if side is OrderSide.BUY else self.asks
         for price, qty in levels:
             if qty <= 0:
@@ -109,7 +112,9 @@ class OrderBook:
             else:
                 book[price] = qty
 
-    def consume(self, side: OrderSide, quantity: float, *, limit_price: float | None = None) -> list[Tuple[float, float]]:
+    def consume(
+        self, side: OrderSide, quantity: float, *, limit_price: float | None = None
+    ) -> list[Tuple[float, float]]:
         """Consume volume from the opposite side of the book."""
 
         fills: list[Tuple[float, float]] = []

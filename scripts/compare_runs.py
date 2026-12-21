@@ -1,4 +1,5 @@
 """CLI to compare KPI summaries between two runs."""
+
 from __future__ import annotations
 
 import json
@@ -70,9 +71,15 @@ def _match_filters(metric: str, filters: Iterable[str]) -> bool:
 
 @app.command()
 def main(
-    baseline: Path = typer.Argument(..., exists=True, readable=True, help="Path to baseline summary.json"),
-    candidate: Path = typer.Argument(..., exists=True, readable=True, help="Path to candidate summary.json"),
-    threshold: float = typer.Option(0.0, help="Minimum absolute delta to display (same units as metric)."),
+    baseline: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to baseline summary.json"
+    ),
+    candidate: Path = typer.Argument(
+        ..., exists=True, readable=True, help="Path to candidate summary.json"
+    ),
+    threshold: float = typer.Option(
+        0.0, help="Minimum absolute delta to display (same units as metric)."
+    ),
     limit: int = typer.Option(
         0,
         help="Show only the top-N metrics by absolute delta (0 means no limit).",

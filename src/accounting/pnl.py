@@ -1,4 +1,5 @@
 """PnL computation helpers."""
+
 from __future__ import annotations
 
 from core.types import OrderSide

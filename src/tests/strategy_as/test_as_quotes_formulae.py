@@ -1,14 +1,16 @@
 """Unit tests for Avellaneda–Stoikov quote computation helpers."""
+
 from __future__ import annotations
 
 import importlib
+
+from core.types import OrderSide
 
 quoting = importlib.import_module("strategy.as.quoting")
 QuoteConfig = quoting.QuoteConfig
 reservation_price = quoting.reservation_price
 optimal_half_spread = quoting.optimal_half_spread
 make_quote_candidates = quoting.make_quote_candidates
-from core.types import OrderSide
 
 
 def test_reservation_price_clamped_by_max_shift() -> None:
@@ -48,7 +50,11 @@ def test_optimal_half_spread_respects_tick_bounds() -> None:
         tau=120.0,
         config=config,
     )
-    assert config.min_spread_ticks * config.tick_size <= half_spread <= config.max_spread_ticks * config.tick_size
+    assert (
+        config.min_spread_ticks * config.tick_size
+        <= half_spread
+        <= config.max_spread_ticks * config.tick_size
+    )
 
 
 def test_quote_candidates_are_quantised() -> None:
@@ -77,5 +83,11 @@ def test_quote_candidates_are_quantised() -> None:
     )
     assert len(candidates) == 2
     for candidate in candidates:
-        assert abs(candidate.price / config.tick_size - round(candidate.price / config.tick_size)) < 1e-9
-        assert abs(candidate.quantity / config.lot_size - round(candidate.quantity / config.lot_size)) < 1e-9
+        assert (
+            abs(candidate.price / config.tick_size - round(candidate.price / config.tick_size))
+            < 1e-9
+        )
+        assert (
+            abs(candidate.quantity / config.lot_size - round(candidate.quantity / config.lot_size))
+            < 1e-9
+        )

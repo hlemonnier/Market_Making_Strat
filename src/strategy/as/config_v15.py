@@ -1,4 +1,5 @@
 """Configuration parsing helpers for the V1.5 strategy flavour."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

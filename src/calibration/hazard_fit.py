@@ -1,13 +1,14 @@
 """Fitting routines for the hazard-based queue model."""
+
 from __future__ import annotations
 
 import json
 import math
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Any, Mapping, Sequence
 
-from core.types import OrderSide
 from calibration.dataset_builder import HazardDataset, HazardSample
+from core.types import OrderSide
 
 EPS = 1e-9
 
@@ -36,7 +37,7 @@ class HazardFitResult:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, object]) -> "HazardFitResult":
+    def from_dict(cls, payload: Mapping[str, Any]) -> "HazardFitResult":
         return cls(
             feature_names=tuple(payload["feature_names"]),
             beta_total=tuple(payload["beta_total"]),
@@ -77,7 +78,9 @@ class HazardFitter:
         feature_names = self.DEFAULT_FEATURES
         X_rows = [self._feature_vector(sample, feature_names) for sample in dataset.samples]
 
-        y_total = [math.log(max(s.delta_qty_total / max(s.window_s, EPS), EPS)) for s in dataset.samples]
+        y_total = [
+            math.log(max(s.delta_qty_total / max(s.window_s, EPS), EPS)) for s in dataset.samples
+        ]
         beta_total = self._least_squares(X_rows, y_total)
 
         ratios = []
@@ -120,7 +123,9 @@ class HazardFitter:
         return self._solve_linear_system(ata, aty)
 
     @staticmethod
-    def _solve_linear_system(matrix: Sequence[Sequence[float]], vector: Sequence[float]) -> list[float]:
+    def _solve_linear_system(
+        matrix: Sequence[Sequence[float]], vector: Sequence[float]
+    ) -> list[float]:
         n = len(vector)
         aug = [list(row) + [vector[i]] for i, row in enumerate(matrix)]
         for i in range(n):

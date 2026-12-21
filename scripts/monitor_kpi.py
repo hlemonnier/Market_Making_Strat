@@ -1,4 +1,5 @@
 """Simple KPI guardrail checker used by observability alerts."""
+
 from __future__ import annotations
 
 import csv
@@ -8,7 +9,6 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-
 
 app = typer.Typer(help="Raise a non-zero exit code when KPI artefacts signal issues.")
 
@@ -57,14 +57,18 @@ def _compute_recent_maker_share(fills_path: Path, window_minutes: int) -> Option
 
 @app.command()
 def main(
-    summary_path: Path = typer.Argument(..., help="Path to summary.json produced by KPI aggregator."),
+    summary_path: Path = typer.Argument(
+        ..., help="Path to summary.json produced by KPI aggregator."
+    ),
     fills_path: Path = typer.Option(
         None,
         "--fills",
         help="Optional fills.csv export used to compute rolling maker share.",
     ),
     maker_threshold: float = typer.Option(50.0, help="Minimum acceptable maker share percentage."),
-    window_minutes: int = typer.Option(15, help="Window (minutes) for rolling maker share evaluation."),
+    window_minutes: int = typer.Option(
+        15, help="Window (minutes) for rolling maker share evaluation."
+    ),
 ) -> None:
     """Exit with code 2 when KPI constraints are violated."""
 

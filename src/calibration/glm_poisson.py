@@ -1,4 +1,5 @@
 """Poisson regression for quote intensity calibration."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

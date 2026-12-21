@@ -1,17 +1,19 @@
 """Reporting utilities."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Dict, Optional, Tuple
-
-from core.types import EventType, Fill, MarketDataEvent
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from accounting.ledger import Ledger
 from accounting.pnl import conservative_mark, mid_mark
+from core.types import EventType, Fill, MarketDataEvent
 
 
-def _compute_bps(total_pnl: float, fees_paid: float, notional_traded: float) -> Tuple[Optional[float], Optional[float]]:
+def _compute_bps(
+    total_pnl: float, fees_paid: float, notional_traded: float
+) -> Tuple[Optional[float], Optional[float]]:
     if notional_traded <= 0.0:
         return None, None
     gross_pnl = total_pnl + fees_paid
@@ -56,7 +58,7 @@ class MultiSessionReport:
     fills_total: int
 
 
-def _coerce_price(payload: dict[str, object], *keys: str) -> float | None:
+def _coerce_price(payload: Mapping[str, Any], *keys: str) -> float | None:
     for key in keys:
         raw = payload.get(key)
         if raw is None:
@@ -82,7 +84,9 @@ class SessionAccounting:
     fills: int = 0
 
     async def on_fill(self, fill: Fill) -> None:
-        self.ledger.apply_fill(side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee)
+        self.ledger.apply_fill(
+            side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee
+        )
         self.fills += 1
 
     async def on_market_data(self, event: MarketDataEvent) -> None:
@@ -147,7 +151,9 @@ class MultiSessionAccounting:
 
     async def on_fill(self, fill: Fill) -> None:
         symbol_store = self._ensure(fill.symbol)
-        symbol_store.ledger.apply_fill(side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee)
+        symbol_store.ledger.apply_fill(
+            side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee
+        )
         symbol_store.fills += 1
 
     async def on_market_data(self, event: MarketDataEvent) -> None:

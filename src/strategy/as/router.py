@@ -1,4 +1,5 @@
 """Order routing helpers: place/cancel with TTL, dedupe, anti-flap."""
+
 from __future__ import annotations
 
 import logging
@@ -13,7 +14,6 @@ from oms.orders import OrderManager
 from .config_v15 import ReplaceConfig
 from .features import FeatureSnapshot
 from .quoting import QuoteCandidate
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -116,8 +116,8 @@ class QuoteRouter:
     ) -> None:
         desired: Dict[OrderSide, QuoteCandidate] = {q.side: q for q in quotes}
         if mid is not None:
-            for state in list(self._active.values()):
-                self._exposures.observe(order_id=state.order.order_id, mid=mid)
+            for active in list(self._active.values()):
+                self._exposures.observe(order_id=active.order.order_id, mid=mid)
         for side in (OrderSide.BUY, OrderSide.SELL):
             candidate = desired.get(side)
             state = self._active.get(side)
@@ -128,7 +128,9 @@ class QuoteRouter:
             if state is None:
                 await self._submit(candidate, now, mid, snapshot, is_replacement=False)
                 continue
-            score, breakdown = self._compute_score(state=state, candidate=candidate, snapshot=snapshot, now=now)
+            score, breakdown = self._compute_score(
+                state=state, candidate=candidate, snapshot=snapshot, now=now
+            )
             state.score = score
             state.score_breakdown = breakdown
             if self._should_replace(score=score, state=state, now=now, candidate=candidate):
@@ -234,14 +236,20 @@ class QuoteRouter:
     def _delta_ticks(self, side: OrderSide, price: float, mid: float | None) -> int:
         if mid is None or self.tick_size <= 0:
             return 0
-        offset = (mid - price) / self.tick_size if side is OrderSide.BUY else (price - mid) / self.tick_size
+        offset = (
+            (mid - price) / self.tick_size
+            if side is OrderSide.BUY
+            else (price - mid) / self.tick_size
+        )
         if offset <= 0:
             return 0
         return max(int(offset), 0)
 
     async def _cancel(self, state: ActiveQuote, *, reason: str) -> None:
         ts = datetime.now(timezone.utc)
-        await self.bus.publish("order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts))
+        await self.bus.publish(
+            "order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts)
+        )
         await self._exposures.stop(order_id=state.order.order_id, ts_end=ts)
         self._inventory.record_cancel(ts)
         self._active.pop(state.order.side, None)
@@ -288,7 +296,7 @@ class QuoteRouter:
         if snapshot.sigma_p50 > 1e-9:
             vol = min(snapshot.sigma / snapshot.sigma_p50, 1.0)
 
-        target_delta = abs(candidate.delta_ticks)
+        target_delta: float = abs(candidate.delta_ticks)
         if target_delta <= 0 and candidate.half_spread is not None and self.tick_size > 0:
             target_delta = max(candidate.half_spread / self.tick_size, 1.0)
         spread_gap = max(0.0, (abs(state.delta_ticks) - target_delta) / max(target_delta, 1.0))
@@ -297,7 +305,9 @@ class QuoteRouter:
 
         size_gap = 0.0
         if candidate.quantity > 0:
-            size_gap = min(abs(state.quantity - candidate.quantity) / max(candidate.quantity, 1e-12), 1.0)
+            size_gap = min(
+                abs(state.quantity - candidate.quantity) / max(candidate.quantity, 1e-12), 1.0
+            )
         spread_gap = max(spread_gap, size_gap)
 
         elapsed_ms = max((now - state.ts_created).total_seconds() * 1000.0, 0.0)

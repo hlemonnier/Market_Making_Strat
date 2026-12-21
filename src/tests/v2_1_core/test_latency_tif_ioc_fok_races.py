@@ -62,6 +62,7 @@ async def test_latency_hook_invoked(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 async def test_ioc_partial_fill_cancels_rest(monkeypatch: pytest.MonkeyPatch) -> None:
     engine, _ = _engine_with_book()
+
     async def noop_sleep(self, base_ms: int):
         return None
 
@@ -90,6 +91,7 @@ async def test_ioc_partial_fill_cancels_rest(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.asyncio
 async def test_fok_requires_full_fill(monkeypatch: pytest.MonkeyPatch) -> None:
     engine, _ = _engine_with_book()
+
     async def noop_sleep(self, base_ms: int):
         return None
 

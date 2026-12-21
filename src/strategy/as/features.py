@@ -1,4 +1,5 @@
 """Feature extraction utilities (mid, volatility, microstructure inputs)."""
+
 from __future__ import annotations
 
 from collections import deque
@@ -6,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from math import exp, log
 from statistics import median
-from typing import Deque, Iterable, List, Optional, Tuple
+from typing import Any, Deque, Iterable, List, Optional, Tuple
 
 from core.types import EventType, MarketDataEvent
 
@@ -113,7 +114,7 @@ class FeatureExtractor:
         except (ValueError, ZeroDivisionError):
             log_ret = 0.0
         dt_eff = max(dt, self._variance_dt_floor)
-        sqrt_dt = dt_eff ** 0.5
+        sqrt_dt = dt_eff**0.5
         scaled = log_ret / sqrt_dt
         self._ewma_var = (1 - alpha) * self._ewma_var + alpha * scaled * scaled
 
@@ -136,7 +137,7 @@ class FeatureExtractor:
 
     @property
     def sigma(self) -> float:
-        sigma = self._ewma_var ** 0.5 if self._ewma_var > 0 else 0.0
+        sigma = self._ewma_var**0.5 if self._ewma_var > 0 else 0.0
         if sigma < self._sigma_floor:
             return self._sigma_floor
         if sigma > self._sigma_ceil:
@@ -243,8 +244,18 @@ class FeatureExtractor:
         if ask_qty is not None:
             self._best_ask_qty = max(ask_qty, 0.0)
 
-        bid_contrib = self._ofi_bid(prev_price=prev_bid, prev_qty=prev_bid_qty, new_price=self._best_bid, new_qty=self._best_bid_qty)
-        ask_contrib = self._ofi_ask(prev_price=prev_ask, prev_qty=prev_ask_qty, new_price=self._best_ask, new_qty=self._best_ask_qty)
+        bid_contrib = self._ofi_bid(
+            prev_price=prev_bid,
+            prev_qty=prev_bid_qty,
+            new_price=self._best_bid,
+            new_qty=self._best_bid_qty,
+        )
+        ask_contrib = self._ofi_ask(
+            prev_price=prev_ask,
+            prev_qty=prev_ask_qty,
+            new_price=self._best_ask,
+            new_qty=self._best_ask_qty,
+        )
         if bid_contrib or ask_contrib:
             self._ofi_events.append((ts, bid_contrib + ask_contrib))
             self._prune_time_series(self._ofi_events, self._ofi_window, ts)
@@ -303,7 +314,9 @@ class FeatureExtractor:
             return 0.0
         self._prune_time_series(self._ofi_events, self._ofi_window, now)
         raw = sum(value for _, value in self._ofi_events)
-        depth_norm = (self._median(self._depth_values(self._depth_samples_bid, now)) + self._median(self._depth_values(self._depth_samples_ask, now)))
+        depth_norm = self._median(self._depth_values(self._depth_samples_bid, now)) + self._median(
+            self._depth_values(self._depth_samples_ask, now)
+        )
         if depth_norm <= 0:
             depth_norm = max((self._best_bid_qty or 0.0) + (self._best_ask_qty or 0.0), 1.0)
         ofi = raw / max(depth_norm, 1e-9)
@@ -384,13 +397,15 @@ class FeatureExtractor:
         while series and now - series[0][0] > horizon:
             series.popleft()
 
-    def _extract_float(self, payload: dict[str, object], key: str, *, fallback_key: str | None = None) -> float | None:
+    def _extract_float(
+        self, payload: dict[str, object], key: str, *, fallback_key: str | None = None
+    ) -> float | None:
         value = payload.get(key)
         if value is None and fallback_key is not None:
             value = payload.get(fallback_key)
         return self._coerce_float(value)
 
-    def _coerce_float(self, value: object) -> float | None:
+    def _coerce_float(self, value: Any) -> float | None:
         try:
             if value is None:
                 return None
