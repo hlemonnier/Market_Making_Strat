@@ -79,6 +79,7 @@ class MarketDataReplayer:
     repo: ReplayRepository
     bus: EventBus[MarketMessage]
     config: AppConfig
+    register_run: bool
 
     def __init__(
         self,
@@ -86,18 +87,41 @@ class MarketDataReplayer:
         repo: ReplayRepository,
         bus: EventBus[MarketMessage],
         config: AppConfig | None = None,
+        *,
+        register_run: bool = True,
     ) -> None:
+        # A strategy session already owns the run that its fills and KPIs refer to.
         self.settings = settings
         self.repo = repo
         self.bus = bus
         self.config = config if config is not None else settings.app
+        self.register_run = register_run
 
     async def run(self) -> None:
+        run_uuid = await self._open_run() if self.register_run else None
+
+        symbols = self.config.symbol_list or [self.settings.symbol]
+        tasks = [asyncio.create_task(self._run_symbol(symbol)) for symbol in symbols]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            # gather propagates the first exception before sibling readers finish.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            if run_uuid is not None:
+                try:
+                    await self.repo.complete_run(run_uuid, ended_at=datetime.now(timezone.utc))
+                except Exception:
+                    LOGGER.exception("Unable to close replay run metadata")
+
+    async def _open_run(self) -> UUID | None:
+        """Register a standalone replay. A storage failure must not block the replay."""
         config_hash = hashlib.sha256(
             json.dumps(self.settings.paper, default=str, sort_keys=True).encode("utf-8")
         ).hexdigest()
         run_uuid = uuid4()
-        registered = False
         try:
             await self.repo.register_run(
                 run_uuid=run_uuid,
@@ -113,25 +137,10 @@ class MarketDataReplayer:
                 config_hash=config_hash,
                 notes=None,
             )
-            registered = True
         except Exception:  # pragma: no cover - operational log
             LOGGER.exception("Unable to register replay run metadata")
-
-        symbols = self.config.symbol_list or [self.settings.symbol]
-        tasks = [asyncio.create_task(self._run_symbol(symbol)) for symbol in symbols]
-        try:
-            await asyncio.gather(*tasks)
-        finally:
-            # gather propagates the first exception before sibling readers finish.
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if registered:
-                try:
-                    await self.repo.complete_run(run_uuid, ended_at=datetime.now(timezone.utc))
-                except Exception:
-                    LOGGER.exception("Unable to close replay run metadata")
+            return None
+        return run_uuid
 
     async def _run_symbol(self, symbol: str) -> None:
         start_ts = self.config.replay_from
