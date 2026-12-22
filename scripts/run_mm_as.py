@@ -212,7 +212,10 @@ def main(
             if to_dt is not None:
                 update_data["replay_to"] = to_dt
             app_cfg: AppConfig = settings.app.model_copy(update=update_data)
-            replayer = MarketDataReplayer(settings=settings, repo=repo, bus=bus, config=app_cfg)
+            # run_manager has already registered this session.
+            replayer = MarketDataReplayer(
+                settings=settings, repo=repo, bus=bus, config=app_cfg, register_run=False
+            )
             run_manager.update_stats(replay={"from": from_dt, "to": to_dt, "speed": replay_speed})
 
         engine_cls = L2Engine if rules.fill_mode.upper() == "L2" else L1Engine
