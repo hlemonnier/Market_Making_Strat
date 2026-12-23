@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from sqlalchemy import (
     BOOLEAN,
+    CHAR,
     BigInteger,
     CheckConstraint,
     Column,
@@ -51,7 +52,7 @@ md_bbo = Table(
     "md_bbo",
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
-    Column("ts", DateTime(timezone=True), nullable=False),
+    Column("ts", DateTime(timezone=True), primary_key=True),  # partition key
     Column("symbol", CITEXT, nullable=False),
     Column("bid", Numeric(20, 10), nullable=False),
     Column("bid_sz", Numeric(20, 10), nullable=False),
@@ -67,7 +68,7 @@ md_l2_diff = Table(
     "md_l2_diff",
     metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True),
-    Column("ts", DateTime(timezone=True), nullable=False),
+    Column("ts", DateTime(timezone=True), primary_key=True),  # partition key
     Column("symbol", CITEXT, nullable=False),
     Column("u_from", BigInteger, nullable=False),
     Column("u_to", BigInteger, nullable=False),
@@ -75,7 +76,7 @@ md_l2_diff = Table(
     Column("asks", JSONB, nullable=False),
     Column("source", Text, nullable=False, server_default=text("'ws'")),
     CheckConstraint("u_from <= u_to", name="md_l2_diff_u_order"),
-    UniqueConstraint("symbol", "u_to", name="md_l2_diff_uniq_u_to"),
+    UniqueConstraint("symbol", "u_to", "ts", name="md_l2_diff_symbol_u_to_ts_key"),
 )
 
 md_l2_snapshot = Table(
@@ -99,7 +100,7 @@ md_trades = Table(
     Column("symbol", CITEXT, nullable=False),
     Column("px", Numeric(20, 10), nullable=False),
     Column("sz", Numeric(20, 10), nullable=False),
-    Column("aggressor", Text, nullable=False),
+    Column("aggressor", CHAR(1), nullable=False),
     Column("trade_id", BigInteger, nullable=False),
     UniqueConstraint("symbol", "trade_id", name="md_trades_symbol_trade_id_key"),
 )

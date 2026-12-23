@@ -112,8 +112,8 @@ class ExposureLogger:
         if self.repo is not None:
             await self.repo.insert_exposure_batch([payload])
 
-    async def flush(self) -> None:
-        now = datetime.now(timezone.utc)
+    async def flush(self, ts: datetime | None = None) -> None:
+        now = ts or datetime.now(timezone.utc)
         for order_id in list(self._states.keys()):
             await self.stop(order_id=order_id, ts_end=now)
 

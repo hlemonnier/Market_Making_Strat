@@ -157,7 +157,9 @@ async def test_stop_orders_trigger_and_execute(monkeypatch):
 
     await engine._on_market_data(update_event)
 
-    assert stop_market.status in (OrderStatus.PARTIAL, OrderStatus.FILLED)
+    # Only 0.5 is offered. A market order cannot rest, so the remainder is cancelled.
+    assert stop_market.status is OrderStatus.CANCELLED
+    assert stop_market.quantity_filled == pytest.approx(0.5)
     assert stop_limit.status in (OrderStatus.PARTIAL, OrderStatus.FILLED)
     assert stop_market.order_id not in engine._stop_orders
     assert stop_limit.order_id not in engine._stop_orders

@@ -1,5 +1,7 @@
 BEGIN;
 
+-- Keys of a partitioned table must include the partition column, hence ts in each key.
+
 -- Drop legacy indexes before restructuring tables.
 DROP INDEX IF EXISTS mm.md_bbo_symbol_ts_idx;
 DROP INDEX IF EXISTS mm.md_l2diff_symbol_u_idx;
@@ -11,7 +13,7 @@ DROP INDEX IF EXISTS mm.md_l2diff_symbol_ts_idx;
 ALTER TABLE mm.md_bbo RENAME TO md_bbo_legacy;
 
 CREATE TABLE mm.md_bbo (
-  id        BIGSERIAL PRIMARY KEY,
+  id        BIGSERIAL    NOT NULL,
   ts        timestamptz  NOT NULL,
   symbol    citext       NOT NULL,
   bid       NUMERIC(20,10) NOT NULL,
@@ -20,7 +22,8 @@ CREATE TABLE mm.md_bbo (
   ask_sz    NUMERIC(20,10) NOT NULL,
   source    TEXT         NOT NULL DEFAULT 'ws',
   CHECK (bid >= 0 AND ask >= 0 AND bid < ask),
-  CHECK (bid_sz >= 0 AND ask_sz >= 0)
+  CHECK (bid_sz >= 0 AND ask_sz >= 0),
+  PRIMARY KEY (id, ts)
 ) PARTITION BY RANGE (ts);
 
 CREATE TABLE mm.md_bbo_default PARTITION OF mm.md_bbo DEFAULT;
@@ -31,7 +34,7 @@ FROM mm.md_bbo_legacy;
 
 DROP TABLE mm.md_bbo_legacy;
 
-SELECT setval('mm.md_bbo_id_seq', COALESCE((SELECT max(id) FROM mm.md_bbo), 1));
+SELECT setval(pg_get_serial_sequence('mm.md_bbo', 'id'), COALESCE((SELECT max(id) FROM mm.md_bbo), 1));
 
 -- ---------------------------------------------------------------------------
 -- md_l2_diff → range partitioned by day
@@ -39,7 +42,7 @@ SELECT setval('mm.md_bbo_id_seq', COALESCE((SELECT max(id) FROM mm.md_bbo), 1));
 ALTER TABLE mm.md_l2_diff RENAME TO md_l2_diff_legacy;
 
 CREATE TABLE mm.md_l2_diff (
-  id       BIGSERIAL PRIMARY KEY,
+  id       BIGSERIAL   NOT NULL,
   ts       timestamptz NOT NULL,
   symbol   citext      NOT NULL,
   u_from   BIGINT      NOT NULL,
@@ -48,7 +51,8 @@ CREATE TABLE mm.md_l2_diff (
   asks     JSONB       NOT NULL,
   source   TEXT        NOT NULL DEFAULT 'ws',
   CHECK (u_from <= u_to),
-  UNIQUE (symbol, u_to)
+  PRIMARY KEY (id, ts),
+  UNIQUE (symbol, u_to, ts)
 ) PARTITION BY RANGE (ts);
 
 CREATE TABLE mm.md_l2_diff_default PARTITION OF mm.md_l2_diff DEFAULT;
@@ -59,7 +63,7 @@ FROM mm.md_l2_diff_legacy;
 
 DROP TABLE mm.md_l2_diff_legacy;
 
-SELECT setval('mm.md_l2_diff_id_seq', COALESCE((SELECT max(id) FROM mm.md_l2_diff), 1));
+SELECT setval(pg_get_serial_sequence('mm.md_l2_diff', 'id'), COALESCE((SELECT max(id) FROM mm.md_l2_diff), 1));
 
 -- Recreate global indexes on the new partitioned parents.
 CREATE INDEX IF NOT EXISTS md_bbo_symbol_ts_idx    ON mm.md_bbo(symbol, ts);

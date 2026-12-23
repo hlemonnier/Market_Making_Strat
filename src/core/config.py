@@ -64,8 +64,16 @@ def ensure_async_driver(dsn: str) -> str:
 
     if dsn.startswith("postgres://"):
         dsn = "postgresql://" + dsn[len("postgres://") :]
-    if dsn.startswith("postgresql://") and "+asyncpg" not in dsn:
-        return "postgresql+asyncpg://" + dsn[len("postgresql://") :]
+    if dsn.startswith("postgresql://"):
+        dsn = "postgresql+asyncpg://" + dsn[len("postgresql://") :]
+    if dsn.startswith("postgresql+asyncpg://"):
+        # asyncpg takes the same values as libpq's sslmode, but under the name ssl.
+        base, separator, query = dsn.partition("?")
+        options = [
+            "ssl=" + option[len("sslmode=") :] if option.startswith("sslmode=") else option
+            for option in query.split("&")
+        ]
+        dsn = base + separator + "&".join(options)
     return dsn
 
 

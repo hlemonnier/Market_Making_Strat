@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Dict, Iterable, Optional
 
+from core.clock import Clock, LiveClock
 from core.eventbus import EventBus
 from core.types import CancelRequest, Order, OrderSide, OrderStatus, OrderType
 from oms.orders import OrderManager
@@ -63,7 +64,9 @@ class QuoteRouter:
         replace_config: ReplaceConfig | None = None,
         ev_replace_threshold_bps: float = 0.1,
         replace_cooldown_ms: float = 0.0,
+        clock: Clock | None = None,
     ) -> None:
+        self.clock = clock or LiveClock()
         self.bus = bus
         self.order_manager = order_manager
         self.ttl_ms = ttl_ms
@@ -89,7 +92,7 @@ class QuoteRouter:
         if state and state.order.order_id == order.order_id:
             state.order = order
             if order.status in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
-                ts = datetime.now(timezone.utc)
+                ts = self.clock.now()
                 await self._exposures.stop(order_id=order.order_id, ts_end=ts)
                 if order.order_id in self._replacement_ids:
                     if order.status is OrderStatus.FILLED:
@@ -246,7 +249,7 @@ class QuoteRouter:
         return max(int(offset), 0)
 
     async def _cancel(self, state: ActiveQuote, *, reason: str) -> None:
-        ts = datetime.now(timezone.utc)
+        ts = self.clock.now()
         await self.bus.publish(
             "order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts)
         )

@@ -63,6 +63,12 @@ class OrderBook:
         self.last_update_id = last_update_id
         self._replay_buffered_updates()
 
+    def mark_out_of_sync(self, update: dict[str, Any]) -> None:
+        """Drop the sequence after a gap and buffer ``update`` for the next snapshot."""
+
+        self.last_update_id = None
+        self._buffer = [update]
+
     def buffer_depth_update(self, update: dict[str, Any]) -> None:
         """Buffer an update until the snapshot is ready."""
 
@@ -75,10 +81,14 @@ class OrderBook:
         if self.last_update_id is None or not self._buffer:
             return
         self._buffer.sort(key=lambda item: item["final_update_id"])
-        buffered = self._buffer
+        try:
+            for update in self._buffer:
+                self._apply_depth_update(update)
+        except OrderBookOutOfSync:
+            # The snapshot is too old. Keep the updates for a newer one.
+            self.last_update_id = None
+            raise
         self._buffer = []
-        for update in buffered:
-            self._apply_depth_update(update)
 
     def _apply_depth_update(self, update: dict[str, Any]) -> None:
         if self.last_update_id is None:

@@ -93,6 +93,7 @@ def render_html_report(
     market = _section(summary.get("market"))
     latency = _section(summary.get("latency_engine_hazard"))
     hazard = _section(latency.get("hazard"))
+    fr_errors = _section(hazard.get("fr_abs_error_pp_by_delta"))
     fill_ratio_by_delta = _section(strategy.get("fill_ratio_by_delta"))
     fr_labels = list(fill_ratio_by_delta.keys())
     fr_values = [fill_ratio_by_delta[label] for label in fr_labels]
@@ -165,7 +166,7 @@ def render_html_report(
           <tr><th>ρ mean</th><td>{hazard.get('rho_mean')}</td></tr>
           <tr><th>TTF MAE (ms)</th><td>{round(hazard.get('ttf_mae_ms_pred_vs_obs') or 0, 2)}</td></tr>
           <tr><th>ρ min/max</th><td>{hazard.get('rho_min')} / {hazard.get('rho_max')}</td></tr>
-          <tr><th>FR deltas</th><td>{', '.join(sorted(hazard.get('fr_abs_error_pp_by_delta', {{}}).keys()))}</td></tr>
+          <tr><th>FR deltas</th><td>{', '.join(sorted(fr_errors))}</td></tr>
         </table>
       </div>
       <div class=\"card\">

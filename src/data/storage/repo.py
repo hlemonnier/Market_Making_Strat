@@ -137,9 +137,9 @@ class MarketDataRepository:
                 }
             )
         stmt = (
-            insert(m.md_l2_diff)
-            .values(payload)
-            .on_conflict_do_nothing(index_elements=[m.md_l2_diff.c.symbol, m.md_l2_diff.c.u_to])
+            insert(m.md_l2_diff).values(payload)
+            # Migration 0006 changes the key, so accept a conflict on either version of it.
+            .on_conflict_do_nothing()
         )
         result = await self._execute(stmt)
         return result.rowcount or 0
@@ -522,10 +522,14 @@ class MarketDataRepository:
     async def get_last_snapshot_before(
         self, symbol: str, ts: datetime | None
     ) -> Mapping[str, Any] | None:
+        """Return the last snapshot stored by ``ts``, or the first one when ``ts`` is None."""
+
         stmt = select(m.md_l2_snapshot).where(m.md_l2_snapshot.c.symbol == _symbol_upper(symbol))
-        if ts is not None:
-            stmt = stmt.where(m.md_l2_snapshot.c.ts_snapshot <= ts)
-        stmt = stmt.order_by(m.md_l2_snapshot.c.ts_snapshot.desc()).limit(1)
+        ts_snapshot = m.md_l2_snapshot.c.ts_snapshot
+        if ts is None:
+            stmt = stmt.order_by(ts_snapshot).limit(1)
+        else:
+            stmt = stmt.where(ts_snapshot <= ts).order_by(ts_snapshot.desc()).limit(1)
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
             row = result.first()

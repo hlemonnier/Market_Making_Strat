@@ -159,13 +159,14 @@ class FeatureExtractor:
         if bid is not None and ask is not None:
             spread = max(ask - bid, 0.0)
         sigma_p50 = self._median(self._recent_sigma_values(now))
-        ofi = self._ofi_value(now)
         depth_median_bid = self._median(self._depth_values(self._depth_samples_bid, now))
         depth_median_ask = self._median(self._depth_values(self._depth_samples_ask, now))
+        ofi_depth = self._ofi_depth(depth_median_bid + depth_median_ask)
+        ofi = self._ofi_value(now, ofi_depth)
         velocity = self._mid_velocity(now)
         drift_px = self._mid_drift(now, horizon_s=0.2)
         drift_ticks = drift_px / self._tick_size if self._tick_size > 0 else 0.0
-        ofi_abs_p95 = self._ofi_abs_percentile(now, 0.95)
+        ofi_abs_p95 = self._ofi_abs_percentile(now, 0.95, ofi_depth)
         return FeatureSnapshot(
             mid=self.mid,
             prev_mid=self._prev_mid_snapshot,
@@ -206,7 +207,8 @@ class FeatureExtractor:
             bid_qty = self._extract_float(event.payload, "bid_qty", fallback_key="bid_size")
             ask_qty = self._extract_float(event.payload, "ask_qty", fallback_key="ask_size")
             self._update_top_of_book(ts_event, bid, bid_qty, ask, ask_qty)
-        elif event.type in {EventType.DEPTH_SNAPSHOT, EventType.DEPTH_UPDATE}:
+        elif event.type is EventType.DEPTH_SNAPSHOT:
+            # Diffs list changed levels at any depth, so they say nothing about the best quote.
             bids = event.payload.get("bids")
             asks = event.payload.get("asks")
             bid = bid_qty = ask = ask_qty = None
@@ -259,7 +261,8 @@ class FeatureExtractor:
         if bid_contrib or ask_contrib:
             self._ofi_events.append((ts, bid_contrib + ask_contrib))
             self._prune_time_series(self._ofi_events, self._ofi_window, ts)
-            self._ofi_abs_samples.append((ts, abs(bid_contrib + ask_contrib)))
+            window_total = sum(value for _, value in self._ofi_events)
+            self._ofi_abs_samples.append((ts, abs(window_total)))
             self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, ts)
 
         bid_qty_current = self._best_bid_qty or 0.0
@@ -309,22 +312,25 @@ class FeatureExtractor:
             return prev_qty
         return prev_qty - new_qty
 
-    def _ofi_value(self, now: datetime | None) -> float:
+    def _ofi_value(self, now: datetime | None, depth: float) -> float:
         if now is None:
             return 0.0
         self._prune_time_series(self._ofi_events, self._ofi_window, now)
         raw = sum(value for _, value in self._ofi_events)
-        depth_norm = self._median(self._depth_values(self._depth_samples_bid, now)) + self._median(
-            self._depth_values(self._depth_samples_ask, now)
-        )
-        if depth_norm <= 0:
-            depth_norm = max((self._best_bid_qty or 0.0) + (self._best_ask_qty or 0.0), 1.0)
-        ofi = raw / max(depth_norm, 1e-9)
+        ofi = raw / depth
         if ofi > 1.0:
             return 1.0
         if ofi < -1.0:
             return -1.0
         return ofi
+
+    def _ofi_depth(self, median_depth: float) -> float:
+        """Typical displayed quantity at the best quotes, used to normalise OFI."""
+
+        depth = median_depth
+        if depth <= 0:
+            depth = max((self._best_bid_qty or 0.0) + (self._best_ask_qty or 0.0), 1.0)
+        return max(depth, 1e-9)
 
     def _mid_velocity(self, now: datetime | None) -> float | None:
         if now is None or not self._mid_history:
@@ -373,7 +379,7 @@ class FeatureExtractor:
         self._prune_time_series(series, self._depth_window, now)
         return [depth for _, depth in series]
 
-    def _ofi_abs_percentile(self, now: datetime | None, percentile: float) -> float:
+    def _ofi_abs_percentile(self, now: datetime | None, percentile: float, depth: float) -> float:
         if now is None:
             return 0.0
         self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, now)
@@ -381,11 +387,9 @@ class FeatureExtractor:
         if not values:
             return 0.0
         values.sort()
-        if len(values) == 1:
-            return values[0]
         idx = int(round(percentile * (len(values) - 1)))
         idx = max(0, min(idx, len(values) - 1))
-        return values[idx]
+        return min(values[idx] / depth, 1.0)
 
     def _prune_time_series(
         self,

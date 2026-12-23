@@ -39,14 +39,23 @@ class RiskManager:
         price: float | None,
         quantity: float,
         reference_price: float | None = None,
+        open_quantity: float = 0.0,
     ) -> tuple[float | None, float]:
-        """Quantise and validate price/size against venue constraints."""
+        """Quantise and validate price/size against venue constraints.
+
+        ``open_quantity`` is what open orders on the same side may still add.
+        """
 
         qty = quantize(quantity, self.lot_size)
         if qty <= 0:
             raise ValueError("Quantity must be positive after lot-size rounding")
 
-        px = quantize(price, self.tick_size) if price is not None else None
+        # Round away from the market so the limit is never worse than requested.
+        px = (
+            quantize(price, self.tick_size, up=side is OrderSide.SELL)
+            if price is not None
+            else None
+        )
         effective_price = px if order_type is not OrderType.MARKET else reference_price
         if effective_price is None:
             raise ValueError("Market orders require a reference price for notional checks")
@@ -56,8 +65,9 @@ class RiskManager:
         if notional < min_notional_required:
             raise ValueError("Order notional below venue minimum")
 
-        projected_inventory = self._projected_inventory(side, qty)
-        if abs(projected_inventory) > self.max_inventory:
+        # Only the side that grows the position is capped, so it can always be reduced.
+        exposure = self.inventory if side is OrderSide.BUY else -self.inventory
+        if exposure + open_quantity + qty > self.max_inventory + 1e-12:
             raise ValueError("Inventory cap breached")
 
         # price band checks to be implemented when enforce_bands is True
@@ -77,11 +87,6 @@ class RiskManager:
         notional = price * quantity
         bps = self.maker_fee_bps if liquidity == "maker" else self.taker_fee_bps
         return notional * bps / 10_000
-
-    def _projected_inventory(self, side: OrderSide, quantity: float) -> float:
-        if side is OrderSide.BUY:
-            return self.inventory + quantity
-        return self.inventory - quantity
 
 
 __all__ = ["RiskManager"]

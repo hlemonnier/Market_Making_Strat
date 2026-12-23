@@ -7,7 +7,7 @@ name = "mm-sim"
 version = "0.1.0"
 description = "Market making simulator and research toolkit"
 readme = "README.md"
-authors = [{ name = "Your Name", email = "you@example.com" }]
+authors = [{ name = "hlemonnier" }]
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = [
@@ -60,6 +60,7 @@ pythonpath = ["src"]
 markers = [
   "asyncio: mark asyncio-based tests",
   "slow: mark slow end-to-end suites excluded from default CI",
+  "postgres: execute SQL on the server named by MM_TEST_DATABASE_URL",
 ]
 
 [tool.coverage.run]

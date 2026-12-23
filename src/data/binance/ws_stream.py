@@ -28,6 +28,8 @@ from data.storage.repo import MarketDataRepository
 
 LOGGER = logging.getLogger(__name__)
 
+RECONNECT_DELAY_SECONDS = 1.0
+
 
 def _isoformat(dt: datetime) -> str:
     if dt.tzinfo is None:
@@ -95,6 +97,7 @@ class BinanceWebSocketStream:
         self._rest_depth_enabled = bool(depth_cfg.get("enabled", False))
         self._rest_depth_limit = int(depth_cfg.get("limit", 0) or 0)
         self._rest_client: httpx.AsyncClient | None = None
+        self._filters_loaded = False
         if self._use_rest:
             base_url = rest_cfg.get(
                 "base_url", venue_cfg.get("api_base", "https://api.binance.com")
@@ -113,22 +116,30 @@ class BinanceWebSocketStream:
                 verify=rest_verify_param,
             )
 
-    async def bootstrap(self) -> None:
-        """Fetch exchange info so risk checks use live filters."""
+    async def load_symbol_filters(self) -> None:
+        """Load the exchange's tick, lot and notional limits for the traded symbol.
 
-        if not self._use_rest or self._rest_client is None:
+        Call this before creating an engine or a strategy: both read the limits once.
+        """
+
+        if self._filters_loaded or not self._use_rest or self._rest_client is None:
             return
-
+        self._filters_loaded = True
+        if self.settings.symbol.upper() not in self.symbols:
+            return
         try:
-            tasks = [self._fetch_exchange_info(symbol) for symbol in self.symbols]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except httpx.HTTPError as exc:  # pragma: no cover - operational log
-            LOGGER.warning("Failed to bootstrap exchangeInfo: %s", exc)
+            filters = await self._fetch_exchange_info(self.settings.symbol)
+        except (httpx.HTTPError, ValueError) as exc:
+            LOGGER.warning("Failed to load exchange filters, using configured values: %s", exc)
             return
+        self.settings.symbol_meta.update(filters)
 
-        for result in results:
-            if isinstance(result, dict):
-                self.settings.symbol_meta.update(result)
+    async def _record_depth_snapshots(self) -> None:
+        """Store a snapshot for each symbol so that the recorded diffs can be replayed.
+
+        The socket must already be open. Otherwise the diffs between the snapshot and the
+        first message are lost and the recorded book starts with a gap.
+        """
 
         if self.repo is None or not self._rest_depth_enabled or self._rest_client is None:
             return
@@ -177,7 +188,7 @@ class BinanceWebSocketStream:
             await self.bus.publish("market_data", event)
 
     async def run(self) -> None:
-        await self.bootstrap()
+        await self.load_symbol_filters()
         retries = 0
         if self.repo is not None:
             self._flush_task = asyncio.create_task(self._flush_periodically())
@@ -185,8 +196,11 @@ class BinanceWebSocketStream:
             while not self._stop.is_set():
                 try:
                     await self._connect()
+                    await self._record_depth_snapshots()
                     await self._consume()
                     retries = 0
+                    if not self._stop.is_set():
+                        await asyncio.sleep(RECONNECT_DELAY_SECONDS)
                 except (ConnectionClosedError, ConnectionClosedOK, OSError) as exc:
                     if self._stop.is_set():
                         break
@@ -329,17 +343,17 @@ class BinanceWebSocketStream:
         if payload.get("e") == "aggTrade":
             model = AggTradePayload.model_validate(payload)
             ts_event = datetime.fromtimestamp(model.trade_time / 1000, tz=timezone.utc)
-            aggressor = "B" if model.is_market_maker else "S"
             trade_id = model.agg_id
             price = model.price
             qty = model.quantity
         else:
             model = TradePayload.model_validate(payload)
             ts_event = datetime.fromtimestamp(model.trade_time / 1000, tz=timezone.utc)
-            aggressor = "B" if not model.is_market_maker else "S"
             trade_id = model.trade_id
             price = model.price
             qty = model.quantity
+        # Binance sets "m" when the buyer is the maker, so the seller was the aggressor.
+        aggressor = "S" if model.is_market_maker else "B"
         record = {
             "ts": ts_event,
             "symbol": model.symbol.upper(),
@@ -419,11 +433,17 @@ class BinanceWebSocketStream:
                 "tickSize",
                 default=self.settings.symbol_meta.get("tick_size", 0.0),
             ),
+            # Spot symbols moved from MIN_NOTIONAL to NOTIONAL. Accept either.
             "min_notional": _extract_filter(
                 info,
-                "MIN_NOTIONAL",
+                "NOTIONAL",
                 "minNotional",
-                default=self.settings.symbol_meta.get("min_notional", 0.0),
+                default=_extract_filter(
+                    info,
+                    "MIN_NOTIONAL",
+                    "minNotional",
+                    default=self.settings.symbol_meta.get("min_notional", 0.0),
+                ),
             ),
         }
 

@@ -31,8 +31,7 @@ class BinanceRestClient:
         start: datetime | None,
         end: datetime | None,
     ) -> None:
-        """Placeholder coroutine for future backfill routines."""
-        return None
+        raise NotImplementedError("Historical backfill is not implemented")
 
     async def fetch_depth_snapshot(self, *, limit: int = 5000) -> dict[str, Any]:
         params = {"symbol": self.symbol.upper(), "limit": limit}

@@ -13,6 +13,7 @@ from typing import Any
 
 import yaml
 
+from core.clock import Clock, LiveClock, ReplayClock
 from core.config import Settings
 from core.eventbus import EventBus
 from core.gamma import solve_gamma_for_target
@@ -73,7 +74,9 @@ class AvellanedaStoikovV1:
         repo: MarketDataRepository | None,
         config: dict[str, Any],
         run_id: str | None = None,
+        clock: Clock | None = None,
     ) -> None:
+        self.clock = clock or LiveClock()
         self.settings = settings
         self.rules = rules
         self.bus = bus
@@ -177,6 +180,7 @@ class AvellanedaStoikovV1:
             replace_config=self.v15_config.replace,
             ev_replace_threshold_bps=self.ev_replace_improvement_bps,
             replace_cooldown_ms=self.ev_replace_cooldown_ms,
+            clock=self.clock,
         )
 
         params_cfg = self.settings.strategy.get("avellaneda_stoikov", {})
@@ -209,6 +213,7 @@ class AvellanedaStoikovV1:
             venue=self.settings.venue_key,
             symbol=self.settings.symbol,
             allowed_tifs=self.rules.tif_allowed,
+            clock=self.clock,
         )
 
     async def bootstrap(self) -> None:
@@ -216,8 +221,13 @@ class AvellanedaStoikovV1:
         await self._refresh_mm_params(force=True)
 
     async def run(self) -> None:
+        """Quote until cancelled. In a replay, schedule the steps and return."""
+
         await self.bootstrap()
         refresh = max(self.refresh_ms / 1000.0, 0.01)
+        if isinstance(self.clock, ReplayClock):
+            self._schedule_step(self.clock, refresh)
+            return
         try:
             while True:
                 await self._step()
@@ -226,14 +236,23 @@ class AvellanedaStoikovV1:
             for task in self._tasks:
                 task.cancel()
 
+    def _schedule_step(self, clock: ReplayClock, refresh: float) -> None:
+        async def step() -> None:
+            await self._step()
+            self._schedule_step(clock, refresh)
+
+        clock.call_later(refresh, step)
+
     async def _step(self) -> None:
-        await self._refresh_mm_params()
+        # A replay keeps the parameters it started with.
+        if not isinstance(self.clock, ReplayClock):
+            await self._refresh_mm_params()
         snapshot = self.features.snapshot()
         mid = snapshot.mid
         if mid is None:
             return
 
-        now = snapshot.ts or datetime.now(timezone.utc)
+        now = snapshot.ts or self.clock.now()
         sigma_rel = max(snapshot.sigma, 0.0)
         hazard = self.hazard_params or self.hazard_fallback
 
@@ -414,7 +433,8 @@ class AvellanedaStoikovV1:
             else:
                 multiplier = 1.0
 
-            sizes[side] = size
+            headroom = qmax - inventory if side is OrderSide.BUY else qmax + inventory
+            sizes[side] = min(size, headroom)
             metadata[side] = {
                 "inventory_factor": inventory_factor,
                 "queue_factor": queue_factor,
@@ -485,8 +505,9 @@ class AvellanedaStoikovV1:
         offset = snapshot.mid_velocity * latency_s
         cap = cfg.max_shift_ticks * self.tick_size
         offset = max(min(offset, cap), -cap)
+        # Both quotes follow the mid expected when the order arrives.
         return {
-            OrderSide.BUY: -offset,
+            OrderSide.BUY: offset,
             OrderSide.SELL: offset,
         }
 
@@ -708,7 +729,7 @@ class AvellanedaStoikovV1:
         self._pending_toxicity.append(pending)
 
     async def shutdown(self) -> None:
-        await self.exposures.flush()
+        await self.exposures.flush(self.clock.now())
 
     def metrics_snapshot(self) -> dict[str, Any]:
         metrics: dict[str, Any] = {
@@ -716,7 +737,7 @@ class AvellanedaStoikovV1:
             "volatility": {"sigma_last": self.features.sigma_last},
             "ttf_ms_by_delta": self.exposures.metrics_snapshot(),
         }
-        inventory_metrics = self.inventory_mgr.metrics_snapshot()
+        inventory_metrics = self.inventory_mgr.metrics_snapshot(self.clock.now())
         metrics["inventory"] = inventory_metrics
         metrics["maker_share_pct_5m"] = inventory_metrics.get("maker_share_pct_5m")
         metrics["toxic_bps_500ms_mean"] = inventory_metrics.get("toxic_bps_500ms_mean")
@@ -744,7 +765,7 @@ class AvellanedaStoikovV1:
     async def _refresh_mm_params(self, force: bool = False) -> None:
         if self.repo is None:
             return
-        now = datetime.now(timezone.utc)
+        now = self.clock.now()
         if (
             not force
             and self._last_params_check_ts is not None

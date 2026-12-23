@@ -13,8 +13,7 @@ class PoissonIntensityCalibrator:
     symbol: str
 
     async def run(self) -> None:
-        # TODO: implement using statsmodels or custom GLM
-        return None
+        raise NotImplementedError("Poisson intensity calibration is not implemented")
 
 
 __all__ = ["PoissonIntensityCalibrator"]

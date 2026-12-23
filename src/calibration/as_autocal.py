@@ -302,7 +302,7 @@ class ASAutoCalibrator:
             if self.prev_params and "spread_scale" in self.prev_params
             else None
         )
-        observed_ratio = 0.0
+        observed_ratio: float | None = None
         for row in exposures:
             if row.get("delta_ticks") == 0:
                 time_exposed = float(row.get("time_exposed", 0.0))
@@ -314,7 +314,10 @@ class ASAutoCalibrator:
                 break
         if prev_scale is None:
             prev_scale = 1.0
-        error = self.fill_ratio_target - observed_ratio
+        if observed_ratio is None:
+            return prev_scale  # Nothing was quoted at the best price.
+        # Too few fills means the quotes are too wide, so the scale must fall.
+        error = observed_ratio - self.fill_ratio_target
         scale_candidate = prev_scale * (1.0 + 0.5 * error)
         scale_candidate = _clamp(scale_candidate, 0.3, 3.0)
         scale_smoothed = _ema(scale_candidate, prev_scale, self.smoothing_alpha)

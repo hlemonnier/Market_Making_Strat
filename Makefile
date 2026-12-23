@@ -9,7 +9,7 @@ AUTOCAL_INTERVAL ?= 600
 
 RUN_MM = PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.run_mm_as
 
-.PHONY: venv install dev test test-ci lint fmt backfill ingest replay paper autocal live live-cal cli mm-cli
+.PHONY: venv install dev test test-ci test-db lint fmt backfill ingest replay paper autocal live live-cal cli mm-cli
 
 venv:
 	@test -d venv || python3 -m venv venv
@@ -34,6 +34,11 @@ test:
 
 test-ci:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m pytest src/tests -m 'not slow' --cov=src/simulator --cov=src/strategy --cov-report=term-missing --cov-fail-under=80
+
+# Needs MM_TEST_DATABASE_URL: a Postgres server on which the tests may create databases.
+test-db:
+	@test -n "$(MM_TEST_DATABASE_URL)" || { echo "MM_TEST_DATABASE_URL is not set"; exit 1; }
+	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m pytest src/tests/postgres -vv
 
 backfill:
 	PYTHONPATH=$(PYTHONPATH) $(PYTHON) -m scripts.backfill_binance --symbol $(symbol) --venue $(venue)

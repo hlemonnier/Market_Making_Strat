@@ -29,6 +29,22 @@ def _iso_start_end(target: date) -> tuple[str, str]:
     return start.isoformat(), end.isoformat()
 
 
+def _partition_statements(table: str, partition: str, start: str, end: str) -> tuple[str, ...]:
+    """Create a daily partition and move the day's rows out of the default one.
+
+    Postgres refuses a partition for rows that the default partition already holds.
+    """
+
+    day = f"ts >= '{start}' AND ts < '{end}'"
+    return (
+        f"CREATE TABLE {partition} (LIKE mm.{table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)",
+        f"WITH moved AS (DELETE FROM mm.{table}_default WHERE {day} RETURNING *) "
+        f"INSERT INTO {partition} SELECT * FROM moved",
+        f"ALTER TABLE mm.{table} ATTACH PARTITION {partition} "
+        f"FOR VALUES FROM ('{start}') TO ('{end}')",
+    )
+
+
 def _quote_ident(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
@@ -52,15 +68,16 @@ def retention(
         engine = create_async_engine(app_cfg.async_database_url)
         async with engine.begin() as conn:
             for window in windows:
-                interval = f"{max(window.days, 0)} days"
+                days = max(window.days, 0)
                 stmt = text(
-                    f"DELETE FROM {window.table} WHERE {window.column} < (now() AT TIME ZONE 'UTC') - INTERVAL :window"
+                    f"DELETE FROM {window.table} "
+                    f"WHERE {window.column} < now() - make_interval(days => :days)"
                 )
-                result = await conn.execute(stmt, {"window": interval})
+                result = await conn.execute(stmt, {"days": days})
                 typer.echo(
-                    f"{window.table}: removed {result.rowcount or 0} rows older than {interval}"
+                    f"{window.table}: removed {result.rowcount or 0} rows older than {days} days"
                 )
-            await conn.commit()
+        await engine.dispose()
 
     asyncio.run(_purge())
 
@@ -81,20 +98,23 @@ def ensure_partitions(
         app_cfg = get_app_config()
         engine = create_async_engine(app_cfg.async_database_url)
         async with engine.begin() as conn:
-            today = date.today()
+            today = datetime.now(timezone.utc).date()
             for offset in targets:
                 partition_day = today + timedelta(days=offset)
                 start_iso, end_iso = _iso_start_end(partition_day)
                 suffix = partition_day.strftime("%Y%m%d")
                 for table in ("md_bbo", "md_l2_diff"):
                     partition = f"mm.{table}_p{suffix}"
-                    stmt = text(
-                        f"CREATE TABLE IF NOT EXISTS {partition} "
-                        f"PARTITION OF mm.{table} FOR VALUES FROM (:start_ts) TO (:end_ts)"
+                    exists = await conn.scalar(
+                        text("SELECT to_regclass(:name) IS NOT NULL"), {"name": partition}
                     )
-                    await conn.execute(stmt, {"start_ts": start_iso, "end_ts": end_iso})
+                    if not exists:
+                        for statement in _partition_statements(
+                            table, partition, start_iso, end_iso
+                        ):
+                            await conn.execute(text(statement))
                     typer.echo(f"Ensured partition {partition} [{start_iso} → {end_iso})")
-            await conn.commit()
+        await engine.dispose()
 
     asyncio.run(_ensure())
 
@@ -116,33 +136,30 @@ def vacuum(
         async with engine.connect() as conn:
             stats = await conn.execute(
                 text(
-                    "SELECT relname, n_dead_tup, reltuples "
+                    "SELECT relname, n_dead_tup, n_live_tup "
                     "FROM pg_stat_user_tables WHERE schemaname = 'mm'"
                 )
             )
             rows = stats.fetchall()
 
         def _needs_maintenance(row) -> bool:
-            reltuples = max(float(row.reltuples or 0), 1.0)
-            ratio = float(row.n_dead_tup or 0) / reltuples
-            return ratio >= bloat_threshold
+            dead = row.n_dead_tup or 0
+            return dead > 0 and dead / (dead + (row.n_live_tup or 0)) >= bloat_threshold
 
         targets = [row for row in rows if _needs_maintenance(row)]
         if not targets:
             typer.echo("No tables require vacuum.")
-            return
 
+        # VACUUM cannot run inside a transaction.
+        autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
         for row in targets:
             relname = row.relname
             qualified = f"mm.{_quote_ident(relname)}"
             typer.echo(f"VACUUM + REINDEX on {qualified} (dead tuples={row.n_dead_tup})")
-            async with engine.connect() as conn:
-                await conn.execution_options(isolation_level="AUTOCOMMIT").execute(
-                    text(f"VACUUM (ANALYZE) {qualified}")
-                )
-                await conn.execution_options(isolation_level="AUTOCOMMIT").execute(
-                    text(f"REINDEX TABLE {qualified}")
-                )
+            async with autocommit.connect() as conn:
+                await conn.execute(text(f"VACUUM (ANALYZE) {qualified}"))
+                await conn.execute(text(f"REINDEX TABLE {qualified}"))
+        await engine.dispose()
 
     asyncio.run(_vacuum())
 
