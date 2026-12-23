@@ -85,10 +85,11 @@ class Order:
     def is_stop(self) -> bool:
         return self.stop_price is not None and self.ts_triggered is None
 
-    def mark_working(self) -> None:
+    # ``ts`` is the session time of the change. It defaults to the wall clock.
+    def mark_working(self, ts: datetime | None = None) -> None:
         if self.status is OrderStatus.NEW:
             if self.ts_ack is None:
-                self.ts_ack = datetime.now(tz=timezone.utc)
+                self.ts_ack = ts or datetime.now(tz=timezone.utc)
             self.status = OrderStatus.WORKING
 
     def mark_triggered(self, ts: datetime) -> None:
@@ -97,24 +98,23 @@ class Order:
         if self.ts_ack is None:
             self.ts_ack = ts
 
-    def mark_filled(self, quantity: float) -> None:
+    def mark_filled(self, quantity: float, ts: datetime | None = None) -> None:
         self.quantity_filled += quantity
         if self.remaining <= 1e-12:
-            self.status = OrderStatus.FILLED
-            if self.ts_done is None:
-                self.ts_done = datetime.now(tz=timezone.utc)
+            self._finish(OrderStatus.FILLED, ts)
         else:
             self.status = OrderStatus.PARTIAL
 
-    def mark_cancelled(self) -> None:
-        self.status = OrderStatus.CANCELLED
-        if self.ts_done is None:
-            self.ts_done = datetime.now(tz=timezone.utc)
+    def mark_cancelled(self, ts: datetime | None = None) -> None:
+        self._finish(OrderStatus.CANCELLED, ts)
 
-    def mark_rejected(self) -> None:
-        self.status = OrderStatus.REJECTED
+    def mark_rejected(self, ts: datetime | None = None) -> None:
+        self._finish(OrderStatus.REJECTED, ts)
+
+    def _finish(self, status: OrderStatus, ts: datetime | None) -> None:
+        self.status = status
         if self.ts_done is None:
-            self.ts_done = datetime.now(tz=timezone.utc)
+            self.ts_done = ts or datetime.now(tz=timezone.utc)
 
 
 @dataclass(slots=True)

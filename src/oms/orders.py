@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import itertools
 import uuid
-from datetime import datetime, timezone
 from typing import Iterable
 
+from core.clock import Clock, LiveClock
 from core.types import Order, OrderSide, OrderStatus, OrderType
 
 
@@ -14,8 +14,14 @@ class OrderManager:
     """Keep track of in-flight orders and provide lifecycle helpers."""
 
     def __init__(
-        self, *, venue: str, symbol: str, allowed_tifs: Iterable[str] | None = None
+        self,
+        *,
+        venue: str,
+        symbol: str,
+        allowed_tifs: Iterable[str] | None = None,
+        clock: Clock | None = None,
     ) -> None:
+        self.clock = clock or LiveClock()
         self.venue = venue
         self.symbol = symbol
         self.allowed_tifs = {tif.upper() for tif in allowed_tifs} if allowed_tifs else None
@@ -51,14 +57,13 @@ class OrderManager:
             type=order_type,
             price=price,
             quantity=quantity,
-            ts_created=datetime.now(tz=timezone.utc),
+            ts_created=self.clock.now(),
             tif=tif_value,
             stop_price=stop_price,
             trigger_side=trigger_side,
             run_id=run_id,
         )
-        if stop_price is None:
-            order.mark_working()
+        # The venue acknowledges the order. Marking it here would hide placement latency.
         self._orders[order.order_id] = order
         return order
 

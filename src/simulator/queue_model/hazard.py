@@ -139,6 +139,7 @@ class HazardQueueModel:
             self.dt_seconds = max(self._fit_result.dt_ms / 1000.0, _EPS)
         rng_seed = config.get("rng_seed")
         self._base_seed = int(rng_seed) if rng_seed is not None else None
+        self._spawned = 0
         self._states: Dict[str, _HazardState] = {}
         self._current_ts: datetime | None = None
         self._last_ts: datetime | None = None
@@ -161,7 +162,7 @@ class HazardQueueModel:
             order=order,
             queue_ahead=max(queue_ahead, 0.0),
             qty_remaining=order.remaining,
-            rng=self._spawn_rng(order.order_id),
+            rng=self._spawn_rng(),
             created_at=ts,
             expiry=self._resolve_expiry(order, ts),
             queue_initial=max(queue_ahead, 0.0),
@@ -185,15 +186,18 @@ class HazardQueueModel:
             depth = self._depth_at_price(book, state.order.side, state.order.price)
             state.queue_ahead = max(depth, 0.0)
 
-    def handle_external_fill(self, order_id: str, quantity: float) -> None:
+    def handle_external_fill(
+        self, order_id: str, quantity: float, *, ts: datetime | None = None
+    ) -> None:
         state = self._states.get(order_id)
         if state is None:
             return
+        ts = ts or datetime.now(tz=timezone.utc)
         state.qty_remaining = max(state.qty_remaining - quantity, 0.0)
         if not state.outcome_recorded:
-            self._record_fill_event(state, datetime.now(tz=timezone.utc))
+            self._record_fill_event(state, ts)
         if state.qty_remaining <= _EPS:
-            self.remove(order_id, ts=datetime.now(tz=timezone.utc), outcome="filled")
+            self.remove(order_id, ts=ts, outcome="filled")
 
     def advance(
         self, *, ts: datetime, book: OrderBook
@@ -549,11 +553,12 @@ class HazardQueueModel:
         seconds = ts.hour * 3600 + ts.minute * 60 + ts.second
         return seconds / 86400.0
 
-    def _spawn_rng(self, order_id: str) -> random.Random:
+    def _spawn_rng(self) -> random.Random:
         if self._base_seed is None:
             return random.Random()
-        seed = self._base_seed ^ hash(order_id)
-        return random.Random(seed)
+        # Order IDs are random, so number the orders to repeat a seeded run.
+        self._spawned += 1
+        return random.Random(self._base_seed * 1_000_003 + self._spawned)
 
     def _depth_at_price(self, book: OrderBook, side: OrderSide, price: float) -> float:
         levels = book.bids.items() if side is OrderSide.BUY else book.asks.items()

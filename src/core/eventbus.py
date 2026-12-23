@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from typing import Awaitable, Callable, DefaultDict, Generic, TypeVar
+from typing import AsyncIterator, Awaitable, Callable, DefaultDict, Generic, TypeVar
 
 T = TypeVar("T")
 Handler = Callable[[T], Awaitable[None]]
 
 
 class EventBus(Generic[T]):
-    """Publish/subscribe bus with per-topic queues."""
+    """Publish/subscribe bus with queues for the topics that are read as streams."""
 
     def __init__(self) -> None:
-        self._queues: DefaultDict[str, asyncio.Queue[T]] = defaultdict(asyncio.Queue)
+        self._queues: dict[str, asyncio.Queue[T]] = {}
         self._subscribers: DefaultDict[str, list[Handler[T]]] = defaultdict(list)
 
     async def publish(self, topic: str, message: T) -> None:
@@ -24,17 +24,24 @@ class EventBus(Generic[T]):
                 await handler(message)
             except Exception as exc:
                 errors.append(exc)
-        await self._queues[topic].put(message)
+        queue = self._queues.get(topic)
+        if queue is not None:
+            await queue.put(message)
         if errors:
             raise errors[0]
 
     def subscribe(self, topic: str, handler: Handler[T]) -> None:
         self._subscribers[topic].append(handler)
 
-    async def iter_queue(self, topic: str):  # pragma: no cover - convenience generator
+    def open_queue(self, topic: str) -> asyncio.Queue[T]:
+        """Keep messages published on ``topic`` from now on, until ``iter_queue`` reads them."""
+
+        return self._queues.setdefault(topic, asyncio.Queue())
+
+    async def iter_queue(self, topic: str) -> AsyncIterator[T]:
+        queue = self.open_queue(topic)
         while True:
-            message = await self._queues[topic].get()
-            yield message
+            yield await queue.get()
 
 
 __all__ = ["EventBus"]
