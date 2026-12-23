@@ -19,8 +19,7 @@ class SpreadPIController:
         self._integral = 0.0
 
     async def run(self) -> None:
-        # TODO: compute error from recent fills and adjust spread parameters
-        return None
+        raise NotImplementedError("The spread PI controller is not implemented")
 
 
 __all__ = ["SpreadPIController"]
