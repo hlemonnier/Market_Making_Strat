@@ -73,6 +73,7 @@ def _coerce_price(payload: Mapping[str, Any], *keys: str) -> float | None:
     return None
 
 
+@dataclass
 class SessionAccounting:
     """Track fills and produce conservative PnL snapshots."""
 

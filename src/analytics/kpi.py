@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import math
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -13,6 +14,8 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from analytics.report import render_html_report
 from core.types import OrderSide
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -225,8 +228,8 @@ class KPIAggregator:
                 exposures=exposures,
                 output_path=output_dir / "report.html",
             )
-        except Exception:  # pragma: no cover - report generation is best-effort
-            pass
+        except Exception:  # pragma: no cover - the JSON summary is already written
+            LOGGER.exception("Unable to render the HTML report")
 
         if quality.get("status") == "FAIL":
             fail_flag = output_dir / "FAIL"
