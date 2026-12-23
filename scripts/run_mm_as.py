@@ -185,11 +185,6 @@ def main(
             strategy_config=strat_cfg,
         )
         await run_manager.register()
-        symbol_meta = settings.symbol_meta or {}
-        run_manager.update_stats(
-            tick_size=symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode
-        )
-
         TradingSink(repo=repo, bus=bus, run_id=run_manager.run_id)
 
         ws_stream: BinanceWebSocketStream | None = None
@@ -200,6 +195,7 @@ def main(
             ws_stream = BinanceWebSocketStream(
                 settings=settings, symbols=[effective_symbol], bus=bus, repo=repo
             )
+            await ws_stream.load_symbol_filters()
         else:
             from_dt = _parse_iso8601(from_ts)
             to_dt = _parse_iso8601(to_ts)
@@ -217,6 +213,9 @@ def main(
                 settings=settings, repo=repo, bus=bus, config=app_cfg, register_run=False
             )
             run_manager.update_stats(replay={"from": from_dt, "to": to_dt, "speed": replay_speed})
+        run_manager.update_stats(
+            tick_size=settings.symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode
+        )
 
         engine_cls = L2Engine if rules.fill_mode.upper() == "L2" else L1Engine
         engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=effective_symbol)

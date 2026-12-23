@@ -37,13 +37,16 @@ def main(
         if engine_choice == "auto":
             engine_choice = rules.fill_mode.lower()
         engine_cls = L2Engine if engine_choice == "l2" else L1Engine
-        engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=symbol)
-
-        tasks = [asyncio.create_task(engine.run(), name="paper_engine")]
 
         stream: BinanceWebSocketStream | None = None
         if attach_stream:
             stream = BinanceWebSocketStream(settings=settings, symbols=[symbol], bus=bus)
+            await stream.load_symbol_filters()
+        engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=symbol)
+
+        tasks = [asyncio.create_task(engine.run(), name="paper_engine")]
+
+        if stream is not None:
             tasks.append(asyncio.create_task(stream.run(), name="binance_stream"))
 
         try:
