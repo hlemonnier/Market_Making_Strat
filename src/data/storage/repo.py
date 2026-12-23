@@ -137,9 +137,9 @@ class MarketDataRepository:
                 }
             )
         stmt = (
-            insert(m.md_l2_diff)
-            .values(payload)
-            .on_conflict_do_nothing(index_elements=[m.md_l2_diff.c.symbol, m.md_l2_diff.c.u_to])
+            insert(m.md_l2_diff).values(payload)
+            # Migration 0006 changes the key, so accept a conflict on either version of it.
+            .on_conflict_do_nothing()
         )
         result = await self._execute(stmt)
         return result.rowcount or 0
