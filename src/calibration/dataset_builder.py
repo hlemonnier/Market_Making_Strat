@@ -143,7 +143,8 @@ class HazardDatasetBuilder:
             async for row in self.repo.iter_l2_diffs_from_u(
                 symbol,
                 book.last_update_id or 0,
-                start_ts=start_ts - timedelta(seconds=1),
+                # Every diff since the snapshot is needed to rebuild the book at start_ts.
+                start_ts=None if snapshot else start_ts - timedelta(seconds=1),
                 end_ts=end,
             )
         ]
@@ -237,8 +238,9 @@ class HazardDatasetBuilder:
                 ask_price = self._index_to_price(best_ask_idx)
                 mid = 0.5 * (bid_price + ask_price)
             if mid is not None and prev_mid is not None and prev_mid > 0:
-                ret = (mid - prev_mid) / prev_mid
-                sigma_var = (1 - self._sigma_alpha) * sigma_var + self._sigma_alpha * (ret**2)
+                # Per square-root second, with the same dt floor as the queue model.
+                variance = ((mid - prev_mid) / prev_mid) ** 2 / max(self._dt, 0.05)
+                sigma_var = (1 - self._sigma_alpha) * sigma_var + self._sigma_alpha * variance
             sigma = math.sqrt(max(sigma_var, 0.0))
             prev_mid = mid if mid is not None else prev_mid
 

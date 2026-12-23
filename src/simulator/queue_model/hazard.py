@@ -389,7 +389,7 @@ class HazardQueueModel:
             if name == "bias":
                 vector.append(1.0)
             elif name == "delta_ticks":
-                vector.append(features["delta"])
+                vector.append(self._ticks_from_best(order))
             elif name == "log_spread":
                 vector.append(math.log(features["spread"]))
             elif name == "ofi":
@@ -516,7 +516,7 @@ class HazardQueueModel:
             self._last_mid = mid
             self._last_ts = ts
             return
-        decay = math.exp(-dt / self.ema_half_life)
+        decay = math.exp(-math.log(2.0) * dt / self.ema_half_life)
         self._ewma_mid = decay * self._ewma_mid + (1 - decay) * mid
         try:
             log_ret = math.log(mid / max(self._last_mid, _EPS))
@@ -535,6 +535,17 @@ class HazardQueueModel:
         if not best_bid or not best_ask:
             return None
         return (best_bid[0] + best_ask[0]) / 2.0
+
+    def _ticks_from_best(self, order: Order) -> float:
+        """Distance behind the best quote on the order's side, as in the training set."""
+
+        if order.side is OrderSide.BUY:
+            best = self._last_best_bid_price
+            distance = best - order.price if best is not None else 0.0
+        else:
+            best = self._last_best_ask_price
+            distance = order.price - best if best is not None else 0.0
+        return max(distance / self.tick_size, 0.0)
 
     def _spread_ticks(self) -> float:
         if self._last_best_bid_price is None or self._last_best_ask_price is None:
