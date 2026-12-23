@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.so
 *.dylib
+*.egg-info/
 
 # Virtual envs
 .env
@@ -15,6 +16,9 @@ venv/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# macOS
+.DS_Store
 
 # Editors
 .idea/

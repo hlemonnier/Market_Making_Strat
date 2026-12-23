@@ -6,7 +6,8 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 - Unified configuration via `.env` and YAML profiles under `configs/`.
 - Live Binance Spot ingestion over multiplexed WebSockets with automatic exchange filter bootstrap.
 - Lightweight OMS with tick/lot/min-notional validation, inventory caps, and DAY-only lifecycle for paper trading.
-- Paper simulator supports both L1 and L2 engines: walk-the-book fills, partials, latencies, and maker/taker fee modelling.
+- Paper simulator with L1 and L2 engines that share order validation, inventory caps, time in force, stops, latency and maker/taker fees. L2 walks the book and models queue position. L1 fills up to the displayed best quantity.
+- Event-time replay of recorded sessions: equal data, configuration and `GLOBAL_SEED` give equal trades at any speed.
 - Avellaneda–Stoikov strategy loop that reacts to fills via the shared event bus and keeps inventory risk in check.
 - Accounting pipeline that tracks cash/position/fees and reports conservative PnL using the latest BBO.
 
@@ -15,9 +16,15 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 2. Review `configs/` (especially `paper.yml`) to tune fees, stop conventions, or ingestion toggles.
 3. Install dependencies: `pip install -e .[dev]`.
 4. Stream live depth+BBO/trades: `python -m scripts.run_ingest_binance_ws --symbols BTCUSDC --verbose` (add more symbols with repeated `--symbols`). The process persists snapshots, diffs, BBO, and aggTrades into Postgres (`md_*` tables).
-5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDC --attach-stream` or run it separately without `--attach-stream` if you keep the feed in another process.
+5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDC --attach-stream`. The event bus is in-process, so without `--attach-stream` the engine receives no market data.
 6. Optional – run the AS loop on top: `python -m scripts.run_mm_as --symbol BTCUSDC`. Orders and fills produced by the paper engine are now stored in `mm.orders`/`mm.fills`, and any completed auto-calibration writes the latest parameters to `mm.mm_params`.
 7. Observe periodic PnL prints and adapt the strategy parameters under `configs/strategy.yml` or the controller.
+
+## Replay
+`make replay FROM=2025-01-01T12:00:00Z TO=2025-01-01T13:00:00Z` runs the strategy on data stored by the ingestion process. The replay uses only recorded data and never calls the exchange.
+
+- The L2 engine needs a depth snapshot that connects to the recorded diffs. The ingestion process stores one after every connection. Sessions recorded before this was the case start with a gap, so the L2 engine has no book and logs an error: record them again.
+- Compare two runs with `python -m scripts.check_replay_hash <summary.json> --fills <fills.csv>`. Create the baseline first with `--update-baseline`; the one in `configs/baselines/` is an empty placeholder.
 
 ## Repository Layout
 See `configs/` and `src/` sub-packages for module-level documentation. Each package is kept small and testable, and the tests under `src/tests/` illustrate expected behaviour.
@@ -25,7 +32,8 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 ## Development
 - Format: `make fmt`
 - Static checks: `make lint`
-- Tests: `make test`
+- Tests: `make test` (offline: no database or network is needed)
 - CI smoke: `make test-ci` (marks out `slow` suites and enforces 80% cov on `strategy/`, `simulator/`)
 
-Feel free to iterate over the scaffolding; most modules expose TODO markers highlighting natural next enhancements (replay, persistence, deeper fill models).
+## Not implemented
+These raise an error instead of pretending to work: historical backfill (`make backfill`), gamma auto-tuning, Poisson intensity calibration and the spread PI controller. `make autocal` is the working calibration.

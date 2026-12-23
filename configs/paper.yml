@@ -39,7 +39,7 @@ paper:
       use_imbalance: true
       use_sigma: true
       use_tod: true
-    rng_seed: 42
+    rng_seed: 42  # GLOBAL_SEED overrides it when set
     coefficients:
       market_order:
         alpha: -2.0
