@@ -15,6 +15,10 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 1. Copy `.env.example` to `.env` and update your credentials and database connection string if required.
 2. Review `configs/` (especially `paper.yml`) to tune fees, stop conventions, or ingestion toggles.
 3. Install dependencies: `pip install -e .[dev]`.
+   Create the Postgres schema by applying each migration once, in order. On an existing database, apply only the files that are new to it:
+   ```bash
+   for f in src/data/storage/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f" || break; done
+   ```
 4. Stream live depth+BBO/trades: `python -m scripts.run_ingest_binance_ws --symbols BTCUSDC --verbose` (add more symbols with repeated `--symbols`). The process persists snapshots, diffs, BBO, and aggTrades into Postgres (`md_*` tables).
 5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDC --attach-stream`. The event bus is in-process, so without `--attach-stream` the engine receives no market data.
 6. Optional – run the AS loop on top: `python -m scripts.run_mm_as --symbol BTCUSDC`. Orders and fills produced by the paper engine are now stored in `mm.orders`/`mm.fills`, and any completed auto-calibration writes the latest parameters to `mm.mm_params`.
@@ -33,6 +37,7 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 - Format: `make fmt`
 - Static checks: `make lint`
 - Tests: `make test` (offline: no database or network is needed)
+- Storage tests: `make test-db` with `MM_TEST_DATABASE_URL` set to a Postgres server. Each test creates its own database there and drops it. `make test` includes them when the variable is set.
 - CI smoke: `make test-ci` (marks out `slow` suites and enforces 80% cov on `strategy/`, `simulator/`)
 
 ## Not implemented
