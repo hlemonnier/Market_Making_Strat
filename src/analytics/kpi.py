@@ -154,7 +154,13 @@ class KPIAggregator:
         min_spread_ticks: int,
         max_spread_ticks: int,
         runtime_stats: Mapping[str, Any] | None = None,
+        market_window: tuple[datetime, datetime] | None = None,
     ) -> None:
+        """``market_window`` is the recorded period of a replay.
+
+        It defaults to the period in which the session ran.
+        """
+
         self.repo = repo
         self.run_uuid = run_uuid
         self.symbol = symbol.upper()
@@ -172,18 +178,19 @@ class KPIAggregator:
         self.min_spread_ticks = min_spread_ticks
         self.max_spread_ticks = max_spread_ticks
         self.runtime_stats = dict(runtime_stats or {})
-        self._duration_s = max((ended_at - started_at).total_seconds(), 0.0)
+        self._market_start, self._market_end = market_window or (started_at, ended_at)
+        self._duration_s = max((self._market_end - self._market_start).total_seconds(), 0.0)
 
     async def compute(self, output_dir: Path) -> KPISummary:
         orders = await self.repo.fetch_orders_by_run(self.run_uuid)
         fills = await self.repo.fetch_fills_by_run(self.run_uuid)
         exposures = await self.repo.fetch_exposures_by_run(self.run_uuid)
         bbo_rows = await self.repo.fetch_bbo_rows(
-            self.symbol, start_ts=self.started_at, end_ts=self.ended_at
+            self.symbol, start_ts=self._market_start, end_ts=self._market_end
         )
         run_row = await self.repo.get_run(self.run_uuid)
         l2_stats = await self.repo.count_l2_diff_events(
-            self.symbol, start_ts=self.started_at, end_ts=self.ended_at
+            self.symbol, start_ts=self._market_start, end_ts=self._market_end
         )
 
         if l2_stats and "l2_events_count" not in self.runtime_stats:

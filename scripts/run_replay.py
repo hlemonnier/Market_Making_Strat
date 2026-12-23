@@ -33,7 +33,8 @@ def main(
         repo = MarketDataRepository(settings=settings)
         if not quiet:
             bus.subscribe("market_data", _noop_consumer)
-        replayer = MarketDataReplayer(settings=settings, repo=repo, bus=bus)
+        config = settings.app.model_copy(update={"symbols": [symbol.upper()]})
+        replayer = MarketDataReplayer(settings=settings, repo=repo, bus=bus, config=config)
         try:
             await replayer.run()
         finally:

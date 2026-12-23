@@ -39,6 +39,7 @@ import typer
 from accounting.reporting import MultiSessionAccounting
 from analytics import KPIAggregator
 from calibration.as_autocal import ASAutoCalibrator
+from core.clock import Clock, LiveClock, ReplayClock
 from core.config import AppConfig, Settings, get_app_config
 from core.eventbus import EventBus
 from core.run import RunManager
@@ -120,7 +121,7 @@ def main(
     replay_speed: float = typer.Option(
         1.0,
         "--replay-speed",
-        help="Speed factor for replay mode (ignored when streaming).",
+        help="Speed factor for replay mode (ignored when streaming or DETERMINISTIC=1).",
     ),
     autocal_interval: int = typer.Option(
         0,
@@ -190,6 +191,8 @@ def main(
         ws_stream: BinanceWebSocketStream | None = None
         replayer: MarketDataReplayer | None = None
         replay_task: asyncio.Task[None] | None = None
+        replay_clock: ReplayClock | None = None
+        clock: Clock = LiveClock()
 
         if stream:
             ws_stream = BinanceWebSocketStream(
@@ -197,6 +200,7 @@ def main(
             )
             await ws_stream.load_symbol_filters()
         else:
+            clock = replay_clock = ReplayClock()
             from_dt = _parse_iso8601(from_ts)
             to_dt = _parse_iso8601(to_ts)
             update_data: dict[str, object] = {
@@ -210,7 +214,12 @@ def main(
             app_cfg: AppConfig = settings.app.model_copy(update=update_data)
             # run_manager has already registered this session.
             replayer = MarketDataReplayer(
-                settings=settings, repo=repo, bus=bus, config=app_cfg, register_run=False
+                settings=settings,
+                repo=repo,
+                bus=bus,
+                config=app_cfg,
+                register_run=False,
+                clock=replay_clock,
             )
             run_manager.update_stats(replay={"from": from_dt, "to": to_dt, "speed": replay_speed})
         run_manager.update_stats(
@@ -218,7 +227,9 @@ def main(
         )
 
         engine_cls = L2Engine if rules.fill_mode.upper() == "L2" else L1Engine
-        engine = engine_cls(settings=settings, bus=bus, rules=rules, symbol=effective_symbol)
+        engine = engine_cls(
+            settings=settings, bus=bus, rules=rules, symbol=effective_symbol, clock=clock
+        )
         controller = AvellanedaStoikovV1(
             settings=settings,
             rules=rules,
@@ -226,6 +237,7 @@ def main(
             repo=repo,
             config=strat_cfg,
             run_id=run_manager.run_id,
+            clock=clock,
         )
 
         loop = asyncio.get_running_loop()
@@ -265,7 +277,8 @@ def main(
         session_logger.info(f"Session started for {effective_symbol}")
 
         autocal_task: asyncio.Task[None] | None = None
-        if effective_autocal_interval > 0 and repo is not None:
+        # Calibration reads the latest market and stores parameters for live sessions.
+        if effective_autocal_interval > 0 and repo is not None and stream:
             calibrator = ASAutoCalibrator(
                 repo=repo,
                 symbol=effective_symbol,
@@ -424,17 +437,25 @@ def main(
         typer.echo()
 
         tasks: list[asyncio.Task[None]] = [
-            asyncio.create_task(engine.run(), name="paper_engine"),
-            asyncio.create_task(controller.run(), name="strategy"),
             asyncio.create_task(_pnl_printer(), name="pnl_printer"),
         ]
+        if stream:
+            tasks.append(asyncio.create_task(engine.run(), name="paper_engine"))
+            tasks.append(asyncio.create_task(controller.run(), name="strategy"))
         if autocal_task is not None:
             tasks.append(autocal_task)
 
         if ws_stream is not None:
             tasks.append(asyncio.create_task(ws_stream.run(), name="binance_stream"))
         elif replayer is not None:
-            replay_task = asyncio.create_task(replayer.run(), name="replay")
+
+            async def _replay() -> None:
+                # Both return once prepared. The replayer then drives them through the clock.
+                await engine.run()
+                await controller.run()
+                await replayer.run()
+
+            replay_task = asyncio.create_task(_replay(), name="replay")
             tasks.append(replay_task)
 
         stop_event = asyncio.Event()
@@ -460,9 +481,10 @@ def main(
 
         if replay_task is not None:
 
-            def _on_replay_done(_task: asyncio.Task[None]) -> None:
+            def _on_replay_done(task: asyncio.Task[None]) -> None:
                 if not stop_event.is_set():
-                    stop_reason["value"] = "replay_complete"
+                    failed = task.cancelled() or task.exception() is not None
+                    stop_reason["value"] = "task_error" if failed else "replay_complete"
                     stop_event.set()
 
             replay_task.add_done_callback(_on_replay_done)
@@ -550,6 +572,10 @@ def main(
             ROOT / "logs" / "kpi" / f"{start_label}__{symbol_upper}__{mode}__{run_manager.run_id}"
         )
 
+        market_window = None
+        if replay_clock is not None and replay_clock.started_at is not None:
+            market_window = (replay_clock.started_at, replay_clock.now())
+
         summary = None
         if repo is not None:
             aggregator = KPIAggregator(
@@ -570,6 +596,7 @@ def main(
                 min_spread_ticks=min_spread_ticks,
                 max_spread_ticks=max_spread_ticks,
                 runtime_stats=run_manager.runtime_stats,
+                market_window=market_window,
             )
 
             try:

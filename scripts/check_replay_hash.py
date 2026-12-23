@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from typing import Dict
 import typer
 
 DEFAULT_BASELINE = Path("configs/baselines/nightly_replay.json")
+_RUN_IDENTIFIERS = {"id", "order_id", "run_id"}
 
 app = typer.Typer(help="Compare nightly replay artefacts against a stored baseline hash.")
 
@@ -29,8 +31,15 @@ def _hash_summary(summary_path: Path) -> str:
     return _hash_bytes(payload.encode("utf-8"))
 
 
-def _hash_file(path: Path) -> str:
-    return _hash_bytes(path.read_bytes())
+def _hash_fills(path: Path) -> str:
+    """Hash the trades only. Row, order and run identifiers are new in every run."""
+
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        rows = [
+            {key: value for key, value in row.items() if key not in _RUN_IDENTIFIERS}
+            for row in csv.DictReader(fh)
+        ]
+    return _hash_bytes(json.dumps(rows, sort_keys=True).encode("utf-8"))
 
 
 def _load_baseline(path: Path) -> Dict[str, object] | None:
@@ -71,7 +80,7 @@ def main(
         raise typer.BadParameter(f"Missing fills export: {fills_path}")
 
     summary_hash = _hash_summary(summary_path)
-    fills_hash = _hash_file(fills_path) if fills_path is not None else None
+    fills_hash = _hash_fills(fills_path) if fills_path is not None else None
 
     payload: Dict[str, object] = {
         "summary_sha256": summary_hash,
