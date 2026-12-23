@@ -112,7 +112,7 @@ def make_quote_candidates(
             raw_price = reservation - half_spread
         else:
             raw_price = reservation + half_spread
-        price_q = quantize(raw_price, tick)
+        price_q = quantize(raw_price, tick, up=side is OrderSide.SELL)
         if side is OrderSide.BUY:
             delta_raw = (reservation - price_q) / tick
         else:

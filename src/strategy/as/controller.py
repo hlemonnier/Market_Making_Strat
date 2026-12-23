@@ -414,7 +414,8 @@ class AvellanedaStoikovV1:
             else:
                 multiplier = 1.0
 
-            sizes[side] = size
+            headroom = qmax - inventory if side is OrderSide.BUY else qmax + inventory
+            sizes[side] = min(size, headroom)
             metadata[side] = {
                 "inventory_factor": inventory_factor,
                 "queue_factor": queue_factor,
@@ -485,8 +486,9 @@ class AvellanedaStoikovV1:
         offset = snapshot.mid_velocity * latency_s
         cap = cfg.max_shift_ticks * self.tick_size
         offset = max(min(offset, cap), -cap)
+        # Both quotes follow the mid expected when the order arrives.
         return {
-            OrderSide.BUY: -offset,
+            OrderSide.BUY: offset,
             OrderSide.SELL: offset,
         }
 

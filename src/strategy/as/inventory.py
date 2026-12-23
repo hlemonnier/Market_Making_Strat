@@ -129,7 +129,7 @@ class InventoryManager:
             triggers.append("drawdown")
 
         cancels_per_min = self._cancels_per_min(now)
-        if cancels_per_min > max(self.kill_switch_cfg.max_cancels_per_min, adv.cancels_per_min_max):
+        if cancels_per_min > min(self.kill_switch_cfg.max_cancels_per_min, adv.cancels_per_min_max):
             triggers.append("cancels")
 
         maker_share = self._maker_share_pct(now)
