@@ -360,6 +360,7 @@ class KPIAggregator:
         duration_min = max(self._duration_s / 60.0, 1e-6)
         orders_submitted = len(orders)
         canceled = sum(1 for order in orders if (order.get("status") or "").upper() == "CANCELED")
+        rejected = sum(1 for order in orders if (order.get("status") or "").upper() == "REJECTED")
         cancels_per_min = canceled / duration_min if orders_submitted else 0.0
 
         maker_fills = [row for row in fills if (row.get("liquidity") or "").upper() == "MAKER"]
@@ -407,6 +408,7 @@ class KPIAggregator:
             "avg_ttf_ms_by_delta": {str(k): v for k, v in avg_ttf_ms_by_delta.items()},
             "orders_submitted": orders_submitted,
             "orders_canceled": canceled,
+            "orders_rejected": rejected,
             "orders_replaced": orders_replaced or None,
             "replaces_saved": replaces_saved if replaces_saved is not None else None,
             "cancels_per_min": cancels_per_min,
@@ -687,8 +689,9 @@ class KPIAggregator:
             )
         )
         lines.append(
-            "Quotes     orders:{orders}  cancels/min:{cpm:.1f}  replace_efficiency:{eff}%".format(
+            "Quotes     orders:{orders}  rejected:{rejected}  cancels/min:{cpm:.1f}  replace_efficiency:{eff}%".format(
                 orders=strategy.get("orders_submitted", 0),
+                rejected=strategy.get("orders_rejected", 0),
                 cpm=strategy.get("cancels_per_min", 0.0) or 0.0,
                 eff=round(strategy.get("replace_efficiency_pct", 0.0) or 0.0, 1),
             )
