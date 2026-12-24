@@ -38,7 +38,7 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 - Static checks: `make lint`
 - Tests: `make test` (offline: no database or network is needed)
 - Storage tests: `make test-db` with `MM_TEST_DATABASE_URL` set to a Postgres server. Each test creates its own database there and drops it. `make test` includes them when the variable is set.
-- CI smoke: `make test-ci` (marks out `slow` suites and enforces 80% cov on `strategy/`, `simulator/`)
+- Coverage gate: `make test-ci` leaves out tests marked `slow` and requires 80% on `strategy/` and `simulator/`. `make test-slow` runs the others. CI runs both, `make lint` and `make test-db`.
 
 ## Not implemented
 These raise an error instead of pretending to work: historical backfill (`make backfill`), gamma auto-tuning, Poisson intensity calibration and the spread PI controller. `make autocal` is the working calibration.
