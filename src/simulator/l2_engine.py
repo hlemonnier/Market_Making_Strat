@@ -207,6 +207,8 @@ class L2Engine(PaperEngine):
         bid = float(payload.get("bid_price") or 0.0)
         ask = float(payload.get("ask_price") or 0.0)
         for order in list(self._resting_orders.values()):
+            if order.order_id not in self._resting_orders:
+                continue
             opposite = ask if order.side is OrderSide.BUY else bid
             if opposite > 0 and traded_through(order, opposite):
                 await self._register_fills(

@@ -281,7 +281,8 @@ class PaperEngine:
                 aggressor=_AGGRESSORS.get(str(event.payload.get("aggressor"))),
             )
         for order, quantity in reached:
-            await self._register_fills(order, [(order.price, quantity)], liquidity="maker")
+            if order.order_id in self._resting_orders:  # A cancel can land during a fill.
+                await self._register_fills(order, [(order.price, quantity)], liquidity="maker")
 
     def _observe_queues(self) -> None:
         if self._tape_queue is None:
@@ -293,7 +294,7 @@ class PaperEngine:
         if not self._expires_orders():
             return
         for order in list(self._resting_orders.values()):
-            if order.ttl_ms is None:
+            if order.ttl_ms is None or order.order_id not in self._resting_orders:
                 continue
             expiry = self._rested_at[order.order_id] + timedelta(milliseconds=order.ttl_ms)
             if ts >= expiry:
@@ -313,6 +314,10 @@ class PaperEngine:
             if qty <= 0:
                 continue
             order.mark_filled(qty, ts)
+            if order.status is OrderStatus.FILLED:
+                # Before anything waits, so that a cancel can no longer reach the order.
+                self._resting_orders.pop(order.order_id, None)
+                self._forget(order.order_id)
             self.risk.apply_fill(side=order.side, quantity=qty)
             if not from_queue:
                 self._on_reduced(order, qty, ts=ts)
@@ -332,9 +337,9 @@ class PaperEngine:
             )
             await self.bus.publish("fills", fill)
         if order.status is OrderStatus.FILLED:
-            self._resting_orders.pop(order.order_id, None)
-            self._forget(order.order_id)
             self._on_closed(order, ts=ts)
+        elif order.status is OrderStatus.CANCELLED:
+            return  # Cancelled while the fill was being reported, and already announced.
         await self.bus.publish("order_updates", order)
 
     # ------------------------------------------------------------------
