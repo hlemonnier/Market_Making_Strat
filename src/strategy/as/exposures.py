@@ -86,6 +86,11 @@ class ExposureLogger:
         state.spread_accum += spread
         state.samples += 1
 
+    def discard(self, order_id: str) -> None:
+        """Forget an order that never reached the book."""
+
+        self._states.pop(order_id, None)
+
     async def stop(self, *, order_id: str, ts_end: datetime | None) -> None:
         state = self._states.pop(order_id, None)
         if state is None:

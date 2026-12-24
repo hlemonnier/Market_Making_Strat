@@ -37,7 +37,7 @@ fees:
 ev:
   place_min_bps: 0.1
   replace_improve_bps: 0.1
-  replace_cooldown_ms: 500
+  replace_cooldown_ms: 500  # also the wait after the venue refuses a quote
 deterministic:
   enable: true
 autocal:

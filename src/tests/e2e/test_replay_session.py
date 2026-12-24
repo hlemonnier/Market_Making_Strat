@@ -9,6 +9,8 @@ Failure modes covered:
 - the hash check compares random identifiers, so it can never pass
 - a replay that starts mid-session, or meets a gap, loses the book for good
 - a recording whose snapshot never connects to its diffs replays without a word
+- a quote that the market overtakes before it arrives fills as a taker
+- quotes refused by the venue are sent again at every step, or count as cancels
 """
 
 from __future__ import annotations
@@ -195,6 +197,41 @@ def test_recording_without_a_usable_snapshot_is_reported(monkeypatch, tmp_path, 
     assert not session.fills
     assert "out of sync for 50 of 50 diffs" in caplog.text
     assert session.summary["quality"]["status"] == "WARN"
+
+
+def test_quotes_never_take_liquidity_in_a_moving_market(monkeypatch, tmp_path) -> None:
+    """Best quotes arrive after the book has moved, as in a live feed.
+
+    After each drop the strategy still sees the old price and sends a buy above the ask.
+    """
+
+    repo = recorded()
+    for row in repo.bbo:
+        row["ts"] += timedelta(milliseconds=300)
+    session = replay(monkeypatch, repo, tmp_path / "moving")
+    assert session.fills
+    assert {fill["liquidity"] for fill in session.fills} == {"MAKER"}
+
+    orders = sorted(session.repo.orders.values(), key=lambda order: order["ts_submit"])
+    refused = [order for order in orders if order["status"] == "REJECTED"]
+    # The market jumps every 2.5 s. Each jump can surprise one quote, once.
+    assert 0 < len(refused) <= SECONDS / 2.5
+    # A refused side waits for the replacement cooldown instead of insisting.
+    for order in refused:
+        same_side = [
+            o["ts_submit"]
+            for o in orders
+            if o["side"] == order["side"] and o["ts_submit"] > order["ts_done"]
+        ]
+        assert not same_side or same_side[0] - order["ts_done"] >= timedelta(milliseconds=500)
+    assert max(order["ts_submit"] for order in orders) > T0 + timedelta(seconds=SECONDS - 5)
+
+    strategy = session.summary["strategy"]
+    assert strategy["orders_rejected"] == len(refused)
+    assert strategy["orders_submitted"] == len(orders)
+    assert strategy["orders_canceled"] == sum(order["status"] == "CANCELED" for order in orders)
+    # A refused order was never exposed to the market.
+    assert len(session.repo.exposures) == len(orders) - len(refused)
 
 
 def test_standalone_replay_uses_the_requested_symbol(monkeypatch) -> None:

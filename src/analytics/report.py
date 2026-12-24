@@ -133,6 +133,7 @@ def render_html_report(
           <tr><th>Fills</th><td>{strategy.get('fills_count')}</td></tr>
           <tr><th>Maker %</th><td>{round(strategy.get('maker_share_pct') or 0, 2)}</td></tr>
           <tr><th>Orders</th><td>{strategy.get('orders_submitted')}</td></tr>
+          <tr><th>Rejected</th><td>{strategy.get('orders_rejected')}</td></tr>
           <tr><th>Cancels/min</th><td>{round(strategy.get('cancels_per_min') or 0, 2)}</td></tr>
           <tr><th>Replace efficiency %</th><td>{round(strategy.get('replace_efficiency_pct') or 0, 2)}</td></tr>
         </table>

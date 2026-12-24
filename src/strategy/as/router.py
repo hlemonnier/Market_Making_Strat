@@ -84,6 +84,7 @@ class QuoteRouter:
         self._ev_replace_threshold_bps = max(ev_replace_threshold_bps, 0.0)
         self._replace_cooldown = max(replace_cooldown_ms, 0.0) / 1000.0
         self._last_replace_ts: Dict[OrderSide, datetime] = {}
+        self._last_reject_ts: Dict[OrderSide, datetime] = {}
         self._ev_submissions: list[float] = []
         self._ev_fills: list[float] = []
 
@@ -93,7 +94,11 @@ class QuoteRouter:
             state.order = order
             if order.status in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
                 ts = self.clock.now()
-                await self._exposures.stop(order_id=order.order_id, ts_end=ts)
+                if order.status is OrderStatus.REJECTED:
+                    self._last_reject_ts[order.side] = ts
+                    self._exposures.discard(order.order_id)
+                else:
+                    await self._exposures.stop(order_id=order.order_id, ts_end=ts)
                 if order.order_id in self._replacement_ids:
                     if order.status is OrderStatus.FILLED:
                         self._replace_filled += 1
@@ -129,7 +134,8 @@ class QuoteRouter:
                     await self._cancel(state, reason="inventory_gate")
                 continue
             if state is None:
-                await self._submit(candidate, now, mid, snapshot, is_replacement=False)
+                if not self._waiting_after_reject(side):
+                    await self._submit(candidate, now, mid, snapshot, is_replacement=False)
                 continue
             score, breakdown = self._compute_score(
                 state=state, candidate=candidate, snapshot=snapshot, now=now
@@ -157,6 +163,14 @@ class QuoteRouter:
                 )
             elif self._candidate_differs(state=state, candidate=candidate):
                 self._replaces_saved += 1
+
+    def _waiting_after_reject(self, side: OrderSide) -> bool:
+        """Give the market data time to catch up before a refused side quotes again."""
+
+        rejected = self._last_reject_ts.get(side)
+        if rejected is None:
+            return False
+        return (self.clock.now() - rejected).total_seconds() < self._replace_cooldown
 
     async def _submit(
         self,
@@ -191,7 +205,8 @@ class QuoteRouter:
             side=candidate.side,
             quantity=candidate.quantity,
             price=candidate.price,
-            order_type=OrderType.LIMIT,
+            # A quote that would cross on arrival is refused instead of paying taker fees.
+            order_type=OrderType.POST_ONLY,
             tif=self.maker_tif,
             client_id=client_id,
             run_id=self._run_id,
