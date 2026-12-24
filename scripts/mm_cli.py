@@ -946,16 +946,16 @@ def _render_kpi_summary(summary: Mapping[str, Any]) -> None:
     typer.echo()
 
     typer.echo("PnL:")
+    # The mid and bid/ask values differ, and 0 is a valid one.
+    unrealized = pnl.get("pnl_unrealized_marked")
+    for key in ("pnl_unrealized_mid", "pnl_unrealized_bidask"):
+        if unrealized is None:
+            unrealized = pnl.get(key)
     typer.echo(
         "  net={net}  realized={real}  unrealized={unrl}  fees={fees}".format(
             net=_fmt_float(pnl.get("pnl_net"), plus=True),
             real=_fmt_float(pnl.get("pnl_realized"), plus=True),
-            unrl=_fmt_float(
-                pnl.get("pnl_unrealized_marked")
-                or pnl.get("pnl_unrealized_mid")
-                or pnl.get("pnl_unrealized_bidask"),
-                plus=True,
-            ),
+            unrl=_fmt_float(unrealized, plus=True),
             fees=_fmt_float(pnl.get("fees_total")),
         )
     )

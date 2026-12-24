@@ -12,7 +12,7 @@ from pathlib import Path
 from statistics import pstdev
 from typing import Any, Iterable, Mapping, Sequence
 
-from analytics.report import render_html_report
+from analytics.report import AverageCostPosition, render_html_report
 from core.types import OrderSide
 
 LOGGER = logging.getLogger(__name__)
@@ -430,8 +430,7 @@ class KPIAggregator:
         fills: Sequence[Mapping[str, Any]],
         bbo_rows: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        cash = 0.0
-        inventory = 0.0
+        position = AverageCostPosition()
         fees_total = 0.0
         maker_fees = 0.0
         taker_fees = 0.0
@@ -444,17 +443,10 @@ class KPIAggregator:
             qty = _to_float(row.get("qty"))
             price = _to_float(row.get("px"))
             fee = _to_float(row.get("fee"))
-            side_name = row.get("side")
+            buy = (row.get("side") or "").upper() == OrderSide.BUY.name
             liquidity = (row.get("liquidity") or "").upper()
 
-            if side_name and side_name.upper() == OrderSide.BUY.name:
-                cash -= price * qty
-                inventory += qty
-            else:
-                cash += price * qty
-                inventory -= qty
-
-            cash -= fee
+            position.apply(buy=buy, qty=qty, price=price, fee=fee)
             fees_total += fee
             if liquidity == "MAKER":
                 maker_fees += fee
@@ -462,10 +454,10 @@ class KPIAggregator:
                 taker_fees += fee
 
             last_price = price if price > 0 else 0.0
-            equity = cash + inventory * last_price
+            equity = position.cash + position.inventory * last_price
             equity_max = max(equity_max, equity)
             drawdown = min(drawdown, equity - equity_max)
-            inventory_path.append(inventory)
+            inventory_path.append(position.inventory)
 
         bid, ask = _last_bbo(bbo_rows)
         mid_price = None
@@ -479,16 +471,18 @@ class KPIAggregator:
         bid_mark = bid if bid is not None else mid_price
         ask_mark = ask if ask is not None else mid_price
 
-        pnl_realized = cash
-        pnl_unrealized_mid = inventory * mid_price if mid_price is not None else 0.0
-        pnl_unrealized_bidask = 0.0
+        inventory = position.inventory
+        value_mid = inventory * mid_price if mid_price is not None else 0.0
+        value_bidask = 0.0
         if inventory >= 0 and bid_mark is not None:
-            pnl_unrealized_bidask = inventory * bid_mark
+            value_bidask = inventory * bid_mark
         elif inventory < 0 and ask_mark is not None:
-            pnl_unrealized_bidask = inventory * ask_mark
+            value_bidask = inventory * ask_mark
 
-        pnl_net_mid = pnl_realized + pnl_unrealized_mid
-        pnl_net_bidask = pnl_realized + pnl_unrealized_bidask
+        # Net and realised PnL both include fees_total, so unrealised PnL holds none.
+        pnl_net_mid = position.cash + value_mid
+        pnl_net_bidask = position.cash + value_bidask
+        pnl_realized = position.realized
 
         inventory_mean = _safe_mean(inventory_path)
         inventory_stdev = _safe_stdev(inventory_path)
@@ -499,9 +493,9 @@ class KPIAggregator:
 
         return {
             "pnl_realized": pnl_realized,
-            "pnl_unrealized_mid": pnl_unrealized_mid,
-            "pnl_unrealized_bidask": pnl_unrealized_bidask,
-            "pnl_unrealized_marked": pnl_unrealized_mid,
+            "pnl_unrealized_mid": pnl_net_mid - pnl_realized,
+            "pnl_unrealized_bidask": pnl_net_bidask - pnl_realized,
+            "pnl_unrealized_marked": pnl_net_mid - pnl_realized,
             "fees_total": fees_total,
             "fees_maker": maker_fees,
             "fees_taker": taker_fees,
