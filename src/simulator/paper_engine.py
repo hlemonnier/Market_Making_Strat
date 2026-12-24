@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import chain
 from typing import Any, ClassVar, Dict, List, Literal, Tuple
@@ -25,9 +25,12 @@ from core.types import (
 )
 from oms.risk import RiskManager
 from simulator.book import OrderBook
+from simulator.queue_model.tape import TapeQueue, traded_through
 from simulator.rules import PaperRules
 
 _EPS = 1e-12
+# Codes stored with each trade: the side of the order that took liquidity.
+_AGGRESSORS = {"B": OrderSide.BUY, "S": OrderSide.SELL}
 
 
 @dataclass
@@ -51,6 +54,8 @@ class PaperEngine:
     _stop_orders: Dict[str, Order] = field(default_factory=dict, init=False)
     _inflight_orders: Dict[str, Order] = field(default_factory=dict, init=False)
     _pending_cancels: set[str] = field(default_factory=set, init=False)
+    _rested_at: Dict[str, datetime] = field(default_factory=dict, init=False)
+    _tape_queue: TapeQueue | None = field(default=None, init=False)
     _last_event_ts: datetime | None = field(default=None, init=False)
     _last_trade_price: float | None = field(default=None, init=False)
     _events_processed: int = field(default=0, init=False)
@@ -69,6 +74,8 @@ class PaperEngine:
             enforce_bands=bool(risk_cfg.get("enforce_bands", False)),
         )
         self.book = OrderBook(symbol=self.symbol)
+        if self.rules.queue_model.lower() == "trades":
+            self._tape_queue = TapeQueue()
         self._rng = random.Random(self.settings.app.global_seed)
         self.bus.subscribe("market_data", self._on_market_data)
         self.bus.subscribe("order_cancel", self._on_cancel_request)
@@ -103,6 +110,16 @@ class PaperEngine:
 
     async def _on_market_data(self, event: MarketDataEvent) -> None:
         raise NotImplementedError
+
+    def _displayed_at(self, order: Order) -> float | None:
+        """Return the market's quantity at the price of ``order``, or None if not visible."""
+
+        raise NotImplementedError
+
+    def _expires_orders(self) -> bool:
+        """Tell whether the engine applies ``ttl_ms`` itself."""
+
+        return True
 
     def _on_rested(self, order: Order, *, ts: datetime) -> None:
         """Called when an order joins the book."""
@@ -197,7 +214,15 @@ class PaperEngine:
 
     def _rest_order(self, order: Order, *, ts: datetime) -> None:
         self._resting_orders[order.order_id] = order
+        self._rested_at[order.order_id] = ts
+        if self._tape_queue is not None:
+            self._tape_queue.join(order, self._displayed_at(order))
         self._on_rested(order, ts=ts)
+
+    def _forget(self, order_id: str) -> None:
+        self._rested_at.pop(order_id, None)
+        if self._tape_queue is not None:
+            self._tape_queue.leave(order_id)
 
     def _is_marketable(self, order: Order, limit_price: float | None) -> bool:
         best_opp = self.book.best_ask() if order.side is OrderSide.BUY else self.book.best_bid()
@@ -232,6 +257,49 @@ class PaperEngine:
                     order, [(order.price, quantity)], liquidity=self._resting_liquidity()
                 )
 
+    async def _match_trade(self, event: MarketDataEvent) -> None:
+        """Fill resting orders that a trade of the market reached.
+
+        A trade at a worse price would have met our order first, whatever the queue model.
+        """
+
+        if not self._resting_orders or self._last_trade_price is None:
+            return
+        price = self._last_trade_price
+        queue = self._tape_queue
+        if queue is None:
+            reached = [
+                (order, order.remaining)
+                for order in self._resting_orders.values()
+                if traded_through(order, price)
+            ]
+        else:
+            reached = queue.trade(
+                self._resting_orders.values(),
+                price=price,
+                quantity=float(event.payload.get("quantity") or 0.0),  # type: ignore[arg-type]
+                aggressor=_AGGRESSORS.get(str(event.payload.get("aggressor"))),
+            )
+        for order, quantity in reached:
+            await self._register_fills(order, [(order.price, quantity)], liquidity="maker")
+
+    def _observe_queues(self) -> None:
+        if self._tape_queue is None:
+            return
+        for order in self._resting_orders.values():
+            self._tape_queue.observe(order, self._displayed_at(order))
+
+    async def _expire_orders(self, ts: datetime) -> None:
+        if not self._expires_orders():
+            return
+        for order in list(self._resting_orders.values()):
+            if order.ttl_ms is None:
+                continue
+            expiry = self._rested_at[order.order_id] + timedelta(milliseconds=order.ttl_ms)
+            if ts >= expiry:
+                self._resting_orders.pop(order.order_id, None)
+                await self._cancel_order(order)
+
     async def _register_fills(
         self,
         order: Order,
@@ -265,6 +333,7 @@ class PaperEngine:
             await self.bus.publish("fills", fill)
         if order.status is OrderStatus.FILLED:
             self._resting_orders.pop(order.order_id, None)
+            self._forget(order.order_id)
             self._on_closed(order, ts=ts)
         await self.bus.publish("order_updates", order)
 
@@ -296,6 +365,7 @@ class PaperEngine:
     async def _cancel_order(self, order: Order, *, ts: datetime | None = None) -> None:
         ts = ts or self.clock.now()
         order.mark_cancelled(ts)
+        self._forget(order.order_id)
         self._on_closed(order, ts=ts)
         await self.bus.publish("order_updates", order)
 

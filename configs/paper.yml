@@ -4,6 +4,8 @@ paper:
     fill_mode: L2
     partials_enabled: true
     walk_the_book: true
+    # hazard: random depletion from fitted rates. trades: the recorded trades use up the queue
+    # ahead of each order. none: fills only when the market crosses the price of an order.
     queue_model: hazard
     dt_ms: 50
     latency:

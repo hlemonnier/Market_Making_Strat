@@ -11,13 +11,14 @@ from typing import Any, ClassVar, Dict, Iterable, Mapping
 import httpx
 
 from core.clock import Action
-from core.types import EventType, MarketDataEvent, Order, OrderStatus
+from core.types import EventType, MarketDataEvent, Order, OrderSide, OrderStatus
 from data.binance.rest import BinanceRestClient
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 from simulator.book import OrderBookOutOfSync
 from simulator.paper_engine import PaperEngine
 from simulator.queue_model.hazard import HazardCancelEvent, HazardFillEvent, HazardQueueModel
+from simulator.queue_model.tape import traded_through
 
 LOGGER = logging.getLogger(__name__)
 
@@ -187,11 +188,34 @@ class L2Engine(PaperEngine):
         elif self.book.last_update_id is None:
             return
         elif event.type is EventType.BOOK_TICKER:
+            await self._match_best_quotes(event.payload)
             await self._advance_queue(event.ts_event)
+        elif event.type is EventType.TRADE:
+            await self._match_trade(event)
+        await self._expire_orders(event.ts_event)
         await self._evaluate_stop_orders(event.ts_event)
+
+    async def _match_best_quotes(self, payload: Mapping[str, Any]) -> None:
+        """Fill orders that the best opposite quote has passed, before the next diff shows it.
+
+        Only live: recorded best quotes carry the local clock, so a replay delivers them
+        after the diffs, when they no longer describe the market.
+        """
+
+        if self._replaying:
+            return
+        bid = float(payload.get("bid_price") or 0.0)
+        ask = float(payload.get("ask_price") or 0.0)
+        for order in list(self._resting_orders.values()):
+            opposite = ask if order.side is OrderSide.BUY else bid
+            if opposite > 0 and traded_through(order, opposite):
+                await self._register_fills(
+                    order, [(order.price, order.remaining)], liquidity="maker"
+                )
 
     async def _match_resting_orders(self, *, event_ts: datetime) -> None:
         await self._match_crossed_orders()
+        self._observe_queues()
         await self._advance_queue(event_ts)
 
     async def _advance_queue(self, ts: datetime) -> None:
@@ -212,6 +236,13 @@ class L2Engine(PaperEngine):
     # ------------------------------------------------------------------
     # Queue model
     # ------------------------------------------------------------------
+    def _displayed_at(self, order: Order) -> float | None:
+        levels = self.book.bids if order.side is OrderSide.BUY else self.book.asks
+        return levels.get(order.price, 0.0)
+
+    def _expires_orders(self) -> bool:
+        return self._queue_model is None  # The hazard model applies it at its own steps.
+
     def _on_rested(self, order: Order, *, ts: datetime) -> None:
         if self._queue_model is not None:
             self._queue_model.add_order(order, book=self.book, ts=ts)
