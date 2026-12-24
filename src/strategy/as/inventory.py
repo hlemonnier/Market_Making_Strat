@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from statistics import mean
+from fractions import Fraction
 from typing import Deque, Optional, Tuple
 
 from core.types import Fill, OrderSide
@@ -46,6 +46,7 @@ class InventoryManager:
         self.cancel_timestamps: Deque[datetime] = deque()
         self._fill_samples: Deque[Tuple[datetime, bool]] = deque()
         self._toxicity_samples: Deque[Tuple[datetime, float]] = deque()
+        self._toxicity_total = Fraction()  # Exact, so removing old samples leaves no residue.
 
         self._killswitched_until: datetime | None = None
         self._kill_reason: str | None = None
@@ -61,6 +62,7 @@ class InventoryManager:
         self.cancel_timestamps.clear()
         self._fill_samples.clear()
         self._toxicity_samples.clear()
+        self._toxicity_total = Fraction()
         self._killswitched_until = None
         self._kill_reason = None
 
@@ -100,7 +102,8 @@ class InventoryManager:
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         self._toxicity_samples.append((ts, tox_bps))
-        self._prune_pairs(self._toxicity_samples, self._TOXICITY_WINDOW, ts)
+        self._toxicity_total += Fraction(tox_bps)
+        self._prune_toxicity(ts)
 
     # ------------------------------------------------------------------
     # Kill switch evaluation
@@ -196,10 +199,15 @@ class InventoryManager:
         return 100.0 * maker / total
 
     def _toxicity_mean(self, now: datetime) -> Optional[float]:
-        self._prune_pairs(self._toxicity_samples, self._TOXICITY_WINDOW, now)
+        self._prune_toxicity(now)
         if not self._toxicity_samples:
             return None
-        return mean(value for _, value in self._toxicity_samples)
+        return float(self._toxicity_total / len(self._toxicity_samples))
+
+    def _prune_toxicity(self, now: datetime) -> None:
+        while self._toxicity_samples and now - self._toxicity_samples[0][0] > self._TOXICITY_WINDOW:
+            _, tox_bps = self._toxicity_samples.popleft()
+            self._toxicity_total -= Fraction(tox_bps)
 
     def _prune_datetimes(self, series: Deque[datetime], window: timedelta, now: datetime) -> None:
         while series and now - series[0] > window:
@@ -207,7 +215,7 @@ class InventoryManager:
 
     def _prune_pairs(
         self,
-        series: Deque[Tuple[datetime, float]] | Deque[Tuple[datetime, bool]],
+        series: Deque[Tuple[datetime, bool]],
         window: timedelta,
         now: datetime,
     ) -> None:

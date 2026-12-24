@@ -4,6 +4,7 @@ Failure modes covered:
 - a sample leaves the window but its value still counts in the median or percentile
 - a repeated value is removed twice, or not at all
 - a market feature uses the wrong length or horizon
+- the mean toxicity drifts away from its samples and moves the kill switch
 """
 
 from __future__ import annotations
@@ -11,13 +12,14 @@ from __future__ import annotations
 import importlib
 import random
 from datetime import datetime, timedelta
-from statistics import median
+from statistics import mean, median
 
 import pytest
 
 from tests.offline_market import T0, bbo
 
 features_mod = importlib.import_module("strategy.as.features")
+inventory_mod = importlib.import_module("strategy.as.inventory")
 
 Samples = list[tuple[datetime, float]]
 
@@ -104,6 +106,29 @@ def test_market_features_match_their_definition() -> None:
 
         ts = now - timedelta(seconds=rng.uniform(-1.0, 3.0))
         assert features.mid_at(ts) == next((mid for t, mid in mids if t >= ts), mids[-1][1])
+
+
+def test_mean_toxicity_matches_its_samples() -> None:
+    rng = random.Random(7)
+    manager = inventory_mod.InventoryManager(
+        qmax=1.0,
+        kill_switch=inventory_mod.KillSwitchConfig(
+            max_drawdown_usd=1e6, max_sigma_p99=1.0, max_cancels_per_min=1_000
+        ),
+    )
+    samples: Samples = []
+    now = T0
+    for _ in range(2_000):
+        now += _pause(rng, 900.0)
+        if rng.random() < 0.5:
+            samples.append((now, rng.gauss(0.0, 1.0) * 10.0 ** rng.randint(-9, 6)))
+            manager.record_toxicity(*samples[-1])
+        recent = _recent(samples, now, 300.0, len(samples))
+        expected = mean(recent) if recent else None
+        assert manager.metrics_snapshot(now)["toxic_bps_500ms_mean"] == expected
+    manager.reset()
+    manager.record_toxicity(now, 0.1)
+    assert manager.metrics_snapshot(now)["toxic_bps_500ms_mean"] == 0.1
 
 
 @pytest.mark.parametrize("seconds", [-1, 0, 5, 10, 11])
