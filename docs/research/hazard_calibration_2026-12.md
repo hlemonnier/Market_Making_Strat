@@ -62,3 +62,29 @@ Both tests use 500 ms steps, distances of 0 to 3 ticks and the two default sizes
 1. **Decisive:** the command as shipped, on the whole of recording B. It fits on the first 70% and is judged on the
    last 30%.
 2. **Transfer:** the fit of recording A, judged on the whole of recording B, with the constant rate of recording A.
+
+## Result on recording B
+Recorded from 00:16:30 to 00:46:27 UTC: 13,836 diffs without a gap. 61% of steps have no depletion.
+
+| Test | Model | Time error (s) | Brier 5 s |
+|---|---|---|---|
+| 1. Decisive, last 30% of B | **Poisson fit** | **2.599** | **0.3725** |
+| | Constant rate | 3.018 | 0.3897 |
+| | Configured coefficients | 3.349 | 0.7198 |
+| 2. Transfer from A, all of B | **Poisson fit** | **2.661** | **0.4089** |
+| | Constant rate | 2.950 | 0.4926 |
+| | Configured coefficients | 3.327 | 0.7236 |
+
+**Decision:** accepted under the rule written before the test.
+
+**Uncertainty, added after seeing the result.** Bootstrap over the nine one-minute blocks of test 1, gain over the
+constant rate:
+- Time error: 0.42 s, 95% interval 0.20 to 0.66, better in 8 of 9 minutes.
+- Brier 5 s: 0.017, 95% interval -0.053 to 0.075, better in 7 of 9 minutes. This gain is **not** distinguishable from
+  zero.
+
+**Limits**
+- Both recordings are from one night and one symbol. Treat the gain as exploratory.
+- "Nothing ever fills" still has the best 5 s Brier score on all of B: 0.2042. The models treat depletion as a steady
+  flow, while it comes in bursts. The next experiment should model the size of these bursts.
+- No fit was stored in the main database.
