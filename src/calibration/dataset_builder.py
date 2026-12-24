@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from core.config import Settings
 from core.types import OrderSide
 from data.storage.repo import MarketDataRepository
-from simulator.book import OrderBook
+from replay.recorded_book import RecordedBook, float_ladder
 
 EPS = 1e-9
 
@@ -58,11 +59,45 @@ class HazardDataset:
         return len(self.samples)
 
 
+class _LevelHistory:
+    """Quantity of every price level over time, stored as changes only."""
+
+    def __init__(self) -> None:
+        self._changes: dict[int, tuple[list[int], list[float]]] = {}
+
+    def record(self, level: int, step: int, quantity: float) -> None:
+        steps, quantities = self._changes.setdefault(level, ([], []))
+        if quantity != (quantities[-1] if quantities else 0.0):
+            steps.append(step)
+            quantities.append(quantity)
+
+    def at(self, level: int, step: int) -> float:
+        """Return the quantity shown at ``level`` during ``step``."""
+
+        steps, quantities = self._changes.get(level, ([], []))
+        index = bisect_right(steps, step)
+        return quantities[index - 1] if index else 0.0
+
+    def after(self, level: int, step: int) -> Iterator[tuple[int, float]]:
+        """Yield the later changes of ``level`` as (step, quantity)."""
+
+        steps, quantities = self._changes.get(level, ([], []))
+        for index in range(bisect_right(steps, step), len(steps)):
+            yield steps[index], quantities[index]
+
+
+@dataclass
+class _Segment:
+    """Consecutive states of a book that stayed in sync."""
+
+    states: list["_BookState"] = field(default_factory=list)
+    bids: _LevelHistory = field(default_factory=_LevelHistory)
+    asks: _LevelHistory = field(default_factory=_LevelHistory)
+
+
 @dataclass
 class _BookState:
     ts: datetime
-    bids: dict[int, float]
-    asks: dict[int, float]
     best_bid_idx: int | None
     best_bid_qty: float
     best_ask_idx: int | None
@@ -125,33 +160,23 @@ class HazardDatasetBuilder:
         if end <= start:
             raise ValueError("End time must be after start time")
 
-        book = OrderBook(symbol=symbol)
-        snapshot = await self.repo.get_last_snapshot_before(symbol, start)
-        start_ts = start
-        if snapshot:
-            bids = [(float(px), float(qty)) for px, qty in snapshot.get("bids", [])]
-            asks = [(float(px), float(qty)) for px, qty in snapshot.get("asks", [])]
-            book.apply_snapshot(
-                bids=bids, asks=asks, last_update_id=int(snapshot["last_update_id"])
-            )
-            ts_snapshot = snapshot.get("ts_snapshot") or snapshot.get("ts")
-            if isinstance(ts_snapshot, datetime) and ts_snapshot > start_ts:
-                start_ts = ts_snapshot
+        recording = RecordedBook(repo=self.repo, symbol=symbol)
+        in_sync = await recording.sync(start)
 
         depth_events = [
             row
             async for row in self.repo.iter_l2_diffs_from_u(
                 symbol,
-                book.last_update_id or 0,
-                # Every diff since the snapshot is needed to rebuild the book at start_ts.
-                start_ts=None if snapshot else start_ts - timedelta(seconds=1),
+                recording.book.last_update_id or 0,
+                # Every diff since the snapshot is needed to rebuild the book at the start.
+                start_ts=None if in_sync else start - timedelta(seconds=1),
                 end_ts=end,
             )
         ]
         trade_events = [
             row
             async for row in self.repo.iter_trades(
-                symbol, start_ts=start_ts - timedelta(seconds=1), end_ts=end
+                symbol, start_ts=start - timedelta(seconds=1), end_ts=end
             )
         ]
 
@@ -162,8 +187,8 @@ class HazardDatasetBuilder:
             events.append((row["ts"], "trade", row))
         events.sort(key=lambda item: item[0])
 
-        states = self._generate_states(book, events, start_ts, end)
-        samples = self._build_samples(states)
+        segments = await self._generate_segments(recording, events, start, end)
+        samples = [sample for segment in segments for sample in self._build_samples(segment)]
         return HazardDataset(
             samples=samples,
             dt_ms=self.dt_ms,
@@ -172,37 +197,34 @@ class HazardDatasetBuilder:
             size_labels=tuple(self.size_profiles.keys()),
         )
 
-    def _generate_states(
+    async def _generate_segments(
         self,
-        book: OrderBook,
+        recording: RecordedBook,
         events: Sequence[tuple[datetime, str, Mapping[str, Any]]],
         start_ts: datetime,
         end_ts: datetime,
-    ) -> list[_BookState]:
-        states: list[_BookState] = []
+    ) -> list[_Segment]:
+        segments: list[_Segment] = []
+        segment: _Segment | None = None
         event_idx = 0
         trades_bid: defaultdict[int, float] = defaultdict(float)
         trades_ask: defaultdict[int, float] = defaultdict(float)
         prev_best_bid_qty = 0.0
         prev_best_ask_qty = 0.0
-        prev_mid = None
+        prev_mid: float | None = None
         sigma_var = 0.0
 
         current_ts = start_ts
         while current_ts <= end_ts + timedelta(milliseconds=self.dt_ms):
+            changed_bids: set[float] = set()
+            changed_asks: set[float] = set()
             while event_idx < len(events) and events[event_idx][0] <= current_ts:
-                ts, kind, payload = events[event_idx]
+                _, kind, payload = events[event_idx]
                 if kind == "diff":
-                    bids = [(float(px), float(qty)) for px, qty in payload.get("bids", [])]
-                    asks = [(float(px), float(qty)) for px, qty in payload.get("asks", [])]
-                    book.buffer_depth_update(
-                        {
-                            "first_update_id": int(payload["u_from"]),
-                            "final_update_id": int(payload["u_to"]),
-                            "bids": bids,
-                            "asks": asks,
-                        }
-                    )
+                    if await recording.apply(payload) or not recording.in_sync:
+                        segment = None  # Levels changed unseen. Start again from the snapshot.
+                    changed_bids.update(px for px, _ in float_ladder(payload.get("bids", [])))
+                    changed_asks.update(px for px, _ in float_ladder(payload.get("asks", [])))
                 else:
                     price = float(payload["px"])
                     qty = float(payload["sz"])
@@ -216,12 +238,33 @@ class HazardDatasetBuilder:
                         trades_ask[idx] += qty
                 event_idx += 1
 
-            bids_idx = {self._price_to_index(px): qty for px, qty in book.bids.items() if qty > 0}
-            asks_idx = {self._price_to_index(px): qty for px, qty in book.asks.items() if qty > 0}
-            best_bid_idx = max(bids_idx) if bids_idx else None
-            best_ask_idx = min(asks_idx) if asks_idx else None
-            best_bid_qty = bids_idx.get(best_bid_idx, 0.0) if best_bid_idx is not None else 0.0
-            best_ask_qty = asks_idx.get(best_ask_idx, 0.0) if best_ask_idx is not None else 0.0
+            book = recording.book
+            if not recording.in_sync:
+                trades_bid.clear()
+                trades_ask.clear()
+                current_ts += timedelta(milliseconds=self.dt_ms)
+                continue
+            if segment is None:
+                segment = _Segment()
+                segments.append(segment)
+                changed_bids, changed_asks = set(book.bids), set(book.asks)
+                prev_best_bid_qty = prev_best_ask_qty = 0.0
+                prev_mid = None
+                sigma_var = 0.0
+            step = len(segment.states)
+            for price in changed_bids:
+                level = self._price_to_index(price)
+                segment.bids.record(level, step, book.bids.get(price, 0.0))
+            for price in changed_asks:
+                level = self._price_to_index(price)
+                segment.asks.record(level, step, book.asks.get(price, 0.0))
+
+            best_bid = book.best_bid()
+            best_ask = book.best_ask()
+            best_bid_idx = self._price_to_index(best_bid[0]) if best_bid else None
+            best_ask_idx = self._price_to_index(best_ask[0]) if best_ask else None
+            best_bid_qty = best_bid[1] if best_bid else 0.0
+            best_ask_qty = best_ask[1] if best_ask else 0.0
             spread_ticks = float(
                 (best_ask_idx - best_bid_idx)
                 if best_bid_idx is not None and best_ask_idx is not None
@@ -250,8 +293,6 @@ class HazardDatasetBuilder:
 
             state = _BookState(
                 ts=current_ts,
-                bids=dict(bids_idx),
-                asks=dict(asks_idx),
                 best_bid_idx=best_bid_idx,
                 best_bid_qty=best_bid_qty,
                 best_ask_idx=best_ask_idx,
@@ -263,15 +304,16 @@ class HazardDatasetBuilder:
                 trades_bid=dict(trades_bid),
                 trades_ask=dict(trades_ask),
             )
-            states.append(state)
+            segment.states.append(state)
 
             trades_bid = defaultdict(float)
             trades_ask = defaultdict(float)
             current_ts += timedelta(milliseconds=self.dt_ms)
 
-        return states
+        return segments
 
-    def _build_samples(self, states: Sequence[_BookState]) -> list[HazardSample]:
+    def _build_samples(self, segment: _Segment) -> list[HazardSample]:
+        states = segment.states
         if len(states) < 2:
             return []
         samples: list[HazardSample] = []
@@ -287,20 +329,20 @@ class HazardDatasetBuilder:
             tod_cos = math.cos(tod_angle)
 
             for side in (OrderSide.BUY, OrderSide.SELL):
-                book_levels = state.bids if side is OrderSide.BUY else state.asks
+                levels = segment.bids if side is OrderSide.BUY else segment.asks
                 best_idx = state.best_bid_idx if side is OrderSide.BUY else state.best_ask_idx
                 if best_idx is None:
                     continue
 
                 for delta in self.deltas:
                     level_idx = best_idx - delta if side is OrderSide.BUY else best_idx + delta
-                    depth_level = book_levels.get(level_idx, 0.0)
+                    depth_level = levels.at(level_idx, i)
                     if depth_level <= 0:
                         continue
-                    depth_side = self._depth_side(book_levels, side, level_idx)
+                    first, last = sorted((best_idx, level_idx))
+                    depth_side = sum(levels.at(level, i) for level in range(first, last + 1))
                     queue_ahead = depth_level
-                    next_book = next_state.bids if side is OrderSide.BUY else next_state.asks
-                    next_qty = next_book.get(level_idx, 0.0)
+                    next_qty = levels.at(level_idx, i + 1)
                     delta_qty = max(queue_ahead - next_qty, 0.0)
                     trade_map = (
                         next_state.trades_bid if side is OrderSide.BUY else next_state.trades_ask
@@ -312,8 +354,8 @@ class HazardDatasetBuilder:
                         order_size = max(self.default_order_qty * ratio, depth_level * ratio, EPS)
                         fill_ratios, ttf = self._future_metrics(
                             states,
+                            levels,
                             i,
-                            side,
                             level_idx,
                             queue_ahead,
                             order_size,
@@ -346,23 +388,11 @@ class HazardDatasetBuilder:
 
         return samples
 
-    def _depth_side(self, book: Mapping[int, float], side: OrderSide, level_idx: int) -> float:
-        total = 0.0
-        if side is OrderSide.BUY:
-            for idx, qty in book.items():
-                if idx >= level_idx:
-                    total += qty
-        else:
-            for idx, qty in book.items():
-                if idx <= level_idx:
-                    total += qty
-        return total
-
     def _future_metrics(
         self,
         states: Sequence[_BookState],
+        levels: _LevelHistory,
         start_index: int,
-        side: OrderSide,
         level_idx: int,
         queue_ahead: float,
         order_size: float,
@@ -373,12 +403,10 @@ class HazardDatasetBuilder:
         ttf = math.inf
         base_ts = states[start_index].ts
 
-        for j in range(start_index + 1, len(states)):
-            prev_book = states[j - 1].bids if side is OrderSide.BUY else states[j - 1].asks
-            curr_book = states[j].bids if side is OrderSide.BUY else states[j].asks
-            prev_qty = prev_book.get(level_idx, 0.0)
-            curr_qty = curr_book.get(level_idx, 0.0)
+        prev_qty = levels.at(level_idx, start_index)
+        for j, curr_qty in levels.after(level_idx, start_index):
             delta_qty = max(prev_qty - curr_qty, 0.0)
+            prev_qty = curr_qty
 
             consumed_queue = min(delta_qty, remaining_queue)
             remaining_queue -= consumed_queue

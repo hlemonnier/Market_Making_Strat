@@ -246,7 +246,12 @@ class L2Engine(PaperEngine):
             repo = MarketDataRepository(settings=self.settings)
             persistence = HazardPersistence(repo.engine)
             fit = await persistence.latest_fit(self.symbol)
-            if fit is not None:
+            if fit is not None and not fit.validated:
+                LOGGER.warning(
+                    "The stored hazard fit for %s is not validated; using configured coefficients",
+                    self.symbol,
+                )
+            elif fit is not None:
                 hazard_cfg["fit"] = fit.to_dict()
                 hazard_cfg["rho_min"] = float(fit.rho_min)
                 hazard_cfg["rho_max"] = float(fit.rho_max)

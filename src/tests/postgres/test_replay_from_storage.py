@@ -40,6 +40,7 @@ def _store(recording: MemoryRepository) -> None:
                 await repo.insert_snapshot({**snapshot, "ts": snapshot["ts_snapshot"]})
             await repo.insert_l2_diff_batch(recording.diffs)
             await repo.insert_bbo_batch(recording.bbo)
+            await repo.insert_trades_batch(recording.trades)
         finally:
             await repo.close()
 
