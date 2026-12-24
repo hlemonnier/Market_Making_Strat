@@ -244,11 +244,13 @@ class AvellanedaStoikovV1:
         clock.call_later(refresh, step)
 
     async def _step(self) -> None:
-        snapshot = self.features.snapshot()
-        mid = snapshot.mid
+        mid = self.features.mid
         if mid is None or mid <= 0:
             return
         await self._refresh_mm_params(mid=mid)
+        # Only now: the market moves while the database answers.
+        snapshot = self.features.snapshot()
+        mid = snapshot.mid or mid
 
         now = snapshot.ts or self.clock.now()
         sigma_rel = max(snapshot.sigma, 0.0)
@@ -742,6 +744,9 @@ class AvellanedaStoikovV1:
         metrics["inventory"] = inventory_metrics
         metrics["maker_share_pct_5m"] = inventory_metrics.get("maker_share_pct_5m")
         metrics["toxic_bps_500ms_mean"] = inventory_metrics.get("toxic_bps_500ms_mean")
+        metrics["toxic_bps_500ms_session_mean"] = inventory_metrics.get(
+            "toxic_bps_500ms_session_mean"
+        )
         if inventory_metrics.get("killswitch_reason"):
             metrics["kill_switch_reason"] = inventory_metrics.get("killswitch_reason")
         metrics.update(self.router.metrics_snapshot())

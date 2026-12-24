@@ -5,6 +5,8 @@ Failure modes covered:
 - flow against the quote lowers its replacement score instead of raising it
 - a cancel counts twice towards the kill switch when the venue answers during the request
 - a fill during the cancel is missing from the exposures
+- the end of an order is reported again while the first report is being stored, and the
+  strategy stops
 - the fills that triggered a kill switch trigger it again when the cooldown ends
 """
 
@@ -159,6 +161,24 @@ async def test_a_cancel_counts_once_and_keeps_its_late_fill() -> None:
     assert len(venue.cancelled) == 1
     assert len(inventory.cancel_timestamps) == 1
     assert [row["fills_cnt"] for row in repo.exposures] == [1]
+    assert router.metrics_snapshot()["cancel_latency_ms"] == [0.0]
+
+
+@pytest.mark.asyncio
+async def test_an_order_that_ends_twice_counts_once(monkeypatch) -> None:
+    router, _, _, repo = _session()
+    await _step(router, 99.0, 100.0, 0)
+    order = router.active_quote(OrderSide.BUY).order
+    store = repo.insert_exposure_batch
+
+    async def slow_store(rows: Any) -> int:
+        await router.on_order_update(order)
+        return await store(rows)
+
+    monkeypatch.setattr(repo, "insert_exposure_batch", slow_store)
+    await router.process(quotes=[], now=T0, mid=100.0, snapshot=_snapshot(100.0))
+    assert not router._cancelling
+    assert len(repo.exposures) == 1
     assert router.metrics_snapshot()["cancel_latency_ms"] == [0.0]
 
 

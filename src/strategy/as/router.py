@@ -102,15 +102,8 @@ class QuoteRouter:
         if order.status not in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
             return
         ts = self.clock.now()
-        if order.status is OrderStatus.REJECTED:
-            self._last_reject_ts[order.side] = ts
-            self._exposures.discard(order.order_id)
-        else:
-            await self._exposures.stop(order_id=order.order_id, ts_end=ts)
-        if order.order_id in self._replacement_ids:
-            if order.status is OrderStatus.FILLED:
-                self._replace_filled += 1
-            self._replacement_ids.discard(order.order_id)
+        # Finish with the order before waiting for the database: when a fill crosses a cancel,
+        # the end of the order can be reported again in the meantime.
         if requested is not None:
             self._cancelling.pop(order.order_id)
             if order.status is OrderStatus.CANCELLED:
@@ -119,8 +112,17 @@ class QuoteRouter:
             self._active.pop(order.side, None)
             if order.status is OrderStatus.CANCELLED:
                 self._inventory.record_cancel(ts)
-        if order.status is OrderStatus.FILLED and state.ev_bps is not None:
-            self._ev_fills.append(state.ev_bps)
+        if order.status is OrderStatus.FILLED:
+            if order.order_id in self._replacement_ids:
+                self._replace_filled += 1
+            if state.ev_bps is not None:
+                self._ev_fills.append(state.ev_bps)
+        self._replacement_ids.discard(order.order_id)
+        if order.status is OrderStatus.REJECTED:
+            self._last_reject_ts[order.side] = ts
+            self._exposures.discard(order.order_id)
+        else:
+            await self._exposures.stop(order_id=order.order_id, ts_end=ts)
 
     async def process(
         self,

@@ -4,6 +4,7 @@ Failure modes covered:
 - volatility depends on how often the market is quoted
 - calibration leaves the inventory without any effect on the quotes
 - parameters load before the first price, or come from after the replayed session
+- quotes are priced on the market from before the parameters were loaded
 - the EV gate forgets the maker fee, or refuses the order that closes a position
 """
 
@@ -111,6 +112,23 @@ async def test_calibration_moves_the_price_by_its_target_at_qmax(monkeypatch) ->
     await controller.clock.advance(T0 + timedelta(minutes=90))
     await controller._step()
     assert controller.gamma == before
+
+
+@pytest.mark.asyncio
+async def test_quotes_follow_a_move_during_the_parameter_query(monkeypatch) -> None:
+    without_hazard_fit(monkeypatch)
+    repo = MemoryRepository()
+    controller = _controller(repo)
+
+    async def slow_query(symbol: str, **_: Any) -> None:
+        await controller._on_market_data(bbo(59_899.99, 59_900.01))
+
+    monkeypatch.setattr(repo, "latest_mm_params", slow_query)
+    await controller.clock.advance(T0)
+    await controller._on_market_data(bbo(59_999.99, 60_000.01))
+    await controller._step()
+    prices = [active.price for active in controller.router._active.values()]
+    assert prices and all(abs(price - 59_900) <= 50.01 for price in prices)
 
 
 def test_gamma_inverts_the_inventory_shift() -> None:
