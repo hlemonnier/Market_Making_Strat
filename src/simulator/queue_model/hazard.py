@@ -572,19 +572,21 @@ class HazardQueueModel:
         return random.Random(self._base_seed * 1_000_003 + self._spawned)
 
     def _depth_at_price(self, book: OrderBook, side: OrderSide, price: float) -> float:
-        levels = book.bids.items() if side is OrderSide.BUY else book.asks.items()
-        for level_price, qty in levels:
-            if abs(level_price - price) <= max(1e-8, price * 1e-8):
+        levels = book.bids if side is OrderSide.BUY else book.asks
+        tolerance = max(1e-8, price * 1e-8)
+        # Search twice as far, so that rounding the bounds cannot leave a level out.
+        nearby = levels.between(price - 2 * tolerance, price + 2 * tolerance)
+        for level_price, qty in nearby:
+            if abs(level_price - price) <= tolerance:
                 return max(qty, 0.0)
         return 0.0
 
     def _depth_side(self, book: OrderBook, side: OrderSide, price: float) -> float:
-        levels = book.bids.items() if side is OrderSide.BUY else book.asks.items()
         if side is OrderSide.BUY:
-            return sum(
-                qty for level_price, qty in levels if level_price >= price - _EPS and qty > 0
-            )
-        return sum(qty for level_price, qty in levels if level_price <= price + _EPS and qty > 0)
+            levels = book.bids.between(price - _EPS, math.inf)
+        else:
+            levels = book.asks.between(-math.inf, price + _EPS)
+        return sum(qty for _, qty in levels if qty > 0)
 
     def _clamp(self, value: float) -> float:
         return max(self.rho_min, min(self.rho_max, value))

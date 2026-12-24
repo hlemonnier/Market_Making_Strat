@@ -3,6 +3,7 @@
 Failure modes covered:
 - a level changed directly on ``book.bids`` or ``book.asks`` leaves a stale best price
 - levels come back in price order, so their quantities add up to another last digit
+- the queue model misses its own level, or takes a neighbour for it
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from typing import Any
 import pytest
 
 from core.types import OrderSide
-from simulator.book import OrderBook
+from simulator.book import OrderBook, PriceLevels
+from simulator.queue_model.hazard import HazardQueueModel
 from tests.offline_market import SYMBOL
 
 LAST = 40  # Prices are 100.00 to 100.40, few enough to collide often.
@@ -106,6 +108,9 @@ def _scan_consume(
 
 def test_lookups_match_a_scan_after_any_change() -> None:
     rng = random.Random(3)
+    queue = HazardQueueModel(
+        symbol=SYMBOL, tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={}
+    )
     book = OrderBook(symbol=SYMBOL, last_update_id=1)
     for _ in range(4_000):
         rng.choice(CHANGES)(book, rng)
@@ -121,6 +126,10 @@ def test_lookups_match_a_scan_after_any_change() -> None:
         better_asks = [level for level in asks.items() if level[0] <= price]
         assert book.bids.between(price, math.inf) == better_bids
         assert book.asks.between(-math.inf, price) == better_asks
+        assert queue._depth_side(book, OrderSide.BUY, price) == sum(q for _, q in better_bids)
+        assert queue._depth_side(book, OrderSide.SELL, price) == sum(q for _, q in better_asks)
+        assert queue._depth_at_price(book, OrderSide.BUY, price) == bids.get(price, 0.0)
+        assert queue._depth_at_price(book, OrderSide.SELL, price) == asks.get(price, 0.0)
 
         side = rng.choice(list(OrderSide))
         quantity = rng.uniform(0.0, 12.0)
@@ -129,6 +138,21 @@ def test_lookups_match_a_scan_after_any_change() -> None:
         assert book.consume(side, quantity, limit_price=price) == fills
         assert list(book.bids.items()) == list(bids.items())
         assert list(book.asks.items()) == list(asks.items())
+
+
+@pytest.mark.parametrize("side", OrderSide)
+def test_depth_at_price_keeps_its_relative_tolerance(side: OrderSide) -> None:
+    """The tolerance is 1e-3 at a price of 100,000, a tenth of a tick."""
+
+    queue = HazardQueueModel(
+        symbol=SYMBOL, tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={}
+    )
+    levels = {100_000.01: 1.0, 100_000.0009: 2.0, 99_999.9995: 3.0, 99_999.99: 4.0}
+    book = OrderBook(symbol=SYMBOL, bids=PriceLevels(levels), asks=PriceLevels(levels))
+    # Two levels are close enough. The one that entered the book first wins, as in a scan.
+    assert queue._depth_at_price(book, side, 100_000.0) == 2.0
+    assert queue._depth_at_price(book, side, 99_999.9989) == 3.0
+    assert queue._depth_at_price(book, side, 99_999.998) == 0.0
 
 
 @pytest.mark.parametrize(
