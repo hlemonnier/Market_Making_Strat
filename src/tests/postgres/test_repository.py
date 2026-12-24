@@ -179,6 +179,9 @@ async def test_latest_parameters_and_hazard_fits(repo: MarketDataRepository) -> 
     latest = await repo.latest_mm_params(SYMBOL)
     assert latest is not None
     assert (float(latest["tau"]), float(latest["gamma"]), float(latest["a"])) == (1.5, 1e-7, 5.0)
+    earlier = await repo.latest_mm_params(SYMBOL, before=at(4))
+    assert earlier is not None and float(earlier["tau"]) == 1.8
+    assert await repo.latest_mm_params(SYMBOL, before=at(-1)) is None
 
     hazard = HazardPersistence(repo.engine)
     assert await hazard.latest_fit(SYMBOL) is None

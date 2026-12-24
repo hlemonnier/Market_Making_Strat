@@ -3,6 +3,10 @@
 ## Question
 Does the strategy make money on real BTCUSDC data, and do the corrections of December 2026 help?
 
+## Answer
+No, it does not make money. The corrections and the signals reduce the loss, mostly because the strategy trades
+less. On 48 held-out hours the new default lost 93 USD, against 1,221 USD before.
+
 ## Data and method
 - BTCUSDC on Binance USD-M futures, best quotes and trades, from the public archive. The archive has no Spot
   quotes, so this is the closest market that can be replayed. Its tick is 0.1, against 0.01 on Spot.
@@ -59,3 +63,34 @@ without signals. Comparisons use the PnL difference in the same 10-minute blocks
    markout is positive.
 
 What fails is reverted or reported as failed.
+
+## Results on the held-out days
+Run once on 2026-12-24, with the code and the settings frozen beforehand.
+
+| Strategy | Fills | Notional | Net PnL (USD) | Per notional (bps) | Markout 1 s (bps) | Largest position (BTC) |
+|---|---|---|---|---|---|---|
+| 1. Before | 55,906 | 8.71M | -1,220.6 [-1,339.1, -1,099.6] | -1.40 | -1.23 | 0.041 |
+| 2. New default, 4 bps | 2,371 | 0.41M | -92.7 [-179.6, -1.6] | -2.27 | -1.20 | 0.038 |
+| 3. Corrected, spread of 0.45 bps | 43,951 | 7.36M | -981.1 [-1,047.4, -915.0] | -1.33 | -1.22 | 0.013 |
+| 4. Same as 3 without signals | 51,144 | 8.55M | -1,164.8 [-1,235.5, -1,096.3] | -1.36 | -1.25 | 0.014 |
+
+| Rule | PnL difference (USD) | Per notional (bps) | Verdict |
+|---|---|---|---|
+| Corrections and signals (3 against 1) | +239.5 [146.0, 326.6] | -1.33 against -1.40 | accepted |
+| Signals (3 against 4) | +183.7 [152.8, 214.8] | -1.33 against -1.36 | accepted |
+| New default (2 against 1) | +1,127.9 [990.0, 1,269.2] | -2.27 against -1.40, not part of the rule | accepted |
+| "Profitable" (2 alone) | -92.7 [-179.6, -1.6] | markout -1.20 | **failed** |
+
+- About four fifths of the gain of 3 over 1 comes from trading 15% less. The rest is a better result per fill.
+- The signals improve the result per notional on 2024-03-19 (-1.37 against -1.47) and not on 2024-03-26 (-1.25
+  against -1.18). Their effect on a fill is small.
+- The new default loses more per notional than before. It loses less in total because it trades 21 times less.
+- The gain of the development hours did not come back: it was the crash hour.
+- With the corrected inventory term the largest position is three times smaller at the same spread.
+
+These two days are now used. A later change needs other days for its test.
+
+## What this leaves open
+The loss is the 1.2 bps that a fill costs within one second. Settings do not remove it. What could: a maker
+rebate, a shorter latency than 12 ms, or a model that sees the jumps coming. None was tested here.
+The result is for early-2024 futures data and an L1 fill model, not for Spot.
