@@ -8,14 +8,15 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Iterable, List, Mapping, Protocol, Tuple
+from typing import Any, AsyncIterator, Mapping, Protocol
 from uuid import UUID, uuid4
 
 from core.clock import ReplayClock
 from core.config import AppConfig, Settings
 from core.eventbus import EventBus
 from core.types import EventType, MarketDataEvent, MarketMessage
-from simulator.book import OrderBook, OrderBookOutOfSync
+from replay.recorded_book import RecordedBook, float_ladder
+from simulator.book import OrderBook
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,13 +27,6 @@ def _iso(ts: datetime) -> str:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
     return ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _float_ladder(levels: Iterable[Iterable[Any]]) -> List[Tuple[float, float]]:
-    ladder: List[Tuple[float, float]] = []
-    for price, qty in levels:
-        ladder.append((float(price), float(qty)))
-    return ladder
 
 
 class ReplayRepository(Protocol):
@@ -150,7 +144,7 @@ class MarketDataReplayer:
         start_ts = _as_utc(self.config.replay_from)
         end_ts = _as_utc(self.config.replay_to)
         symbol = symbol.upper()
-        recording = _RecordedBook(repo=self.repo, symbol=symbol)
+        recording = RecordedBook(repo=self.repo, symbol=symbol)
 
         # Start from the last snapshot before the window, or from the first one recorded.
         await recording.sync(start_ts)
@@ -250,7 +244,7 @@ class MarketDataReplayer:
         await self.bus.publish("market_data", event)
 
     async def _emit_diff(
-        self, recording: "_RecordedBook", symbol: str, row: Mapping[str, Any]
+        self, recording: RecordedBook, symbol: str, row: Mapping[str, Any]
     ) -> None:
         ts: datetime = row["ts"]
         resynced = await recording.apply(row)
@@ -278,8 +272,8 @@ class MarketDataReplayer:
             payload={
                 "first_update_id": row["u_from"],
                 "final_update_id": row["u_to"],
-                "bids": _float_ladder(row.get("bids", [])),
-                "asks": _float_ladder(row.get("asks", [])),
+                "bids": float_ladder(row.get("bids", [])),
+                "asks": float_ladder(row.get("asks", [])),
             },
         )
         await self.bus.publish("market_data", event)
@@ -339,67 +333,6 @@ class MarketDataReplayer:
             },
         )
         await self.bus.publish("market_data", event)
-
-
-def _ensure_datetime(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        text = value.strip().replace("Z", "+00:00")
-        return datetime.fromisoformat(text)
-    raise TypeError(f"Unsupported datetime value {value!r}")
-
-
-class _RecordedBook:
-    """Rebuild a recorded book from its diffs and the snapshots that connect to them."""
-
-    def __init__(self, *, repo: ReplayRepository, symbol: str) -> None:
-        self.book = OrderBook(symbol=symbol)
-        self.snapshot_ts: datetime | None = None
-        self._repo = repo
-        self._symbol = symbol
-        self._rejected_snapshot: int | None = None
-
-    @property
-    def in_sync(self) -> bool:
-        return self.book.last_update_id is not None
-
-    async def apply(self, row: Mapping[str, Any]) -> bool:
-        """Apply a diff. Return True when it took a snapshot to do so."""
-
-        update = {
-            "first_update_id": row["u_from"],
-            "final_update_id": row["u_to"],
-            "bids": _float_ladder(row.get("bids", [])),
-            "asks": _float_ladder(row.get("asks", [])),
-        }
-        try:
-            self.book.buffer_depth_update(update)
-        except OrderBookOutOfSync as exc:
-            LOGGER.warning("Recorded book for %s lost sync: %s", self._symbol, exc)
-            self.book.mark_out_of_sync(update)
-        return not self.in_sync and await self.sync(row["ts"])
-
-    async def sync(self, ts: datetime | None) -> bool:
-        """Load the last snapshot stored by ``ts`` if it connects to the buffered diffs."""
-
-        snapshot = await self._repo.get_last_snapshot_before(self._symbol, ts)
-        if not snapshot:
-            return False
-        last_update_id = int(snapshot["last_update_id"])
-        if last_update_id == self._rejected_snapshot:
-            return False
-        try:
-            self.book.apply_snapshot(
-                bids=_float_ladder(snapshot.get("bids", [])),
-                asks=_float_ladder(snapshot.get("asks", [])),
-                last_update_id=last_update_id,
-            )
-        except OrderBookOutOfSync:
-            self._rejected_snapshot = last_update_id
-            return False
-        self.snapshot_ts = _ensure_datetime(snapshot.get("ts_snapshot") or snapshot.get("ts"))
-        return True
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

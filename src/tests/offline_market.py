@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -432,3 +433,77 @@ async def wait_until(condition: Callable[[], bool], *, timeout: float = 2.0) -> 
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError("condition was not met in time")
         await asyncio.sleep(0.001)
+
+
+def record_queue_market(
+    repo: MemoryRepository,
+    *,
+    activity: Sequence[float],
+    start: datetime = T0,
+    seconds: float = 120.0,
+    first_update_id: int = 1_000,
+    levels: int = 4,
+    seed: int = 1,
+) -> int:
+    """Store a still market whose queues shrink in bursts and refill.
+
+    ``activity[d]`` is the chance that the queue ``d`` ticks behind the best quote loses half
+    of its quantity in a 100 ms step. The other steps leave it unchanged.
+    """
+
+    rng = random.Random(seed)
+    prices = {
+        OrderSide.BUY: [round(100.0 - 0.01 * (i + 1), 2) for i in range(levels)],
+        OrderSide.SELL: [round(100.0 + 0.01 * i, 2) for i in range(levels)],
+    }
+    full = 8.0
+    queues = {(side, i): full for side in prices for i in range(levels)}
+
+    def ladder(side: OrderSide) -> list[list[str]]:
+        return [[str(price), str(queues[side, i])] for i, price in enumerate(prices[side])]
+
+    repo.snapshots.append(
+        {
+            "ts_snapshot": start,
+            "symbol": SYMBOL,
+            "last_update_id": first_update_id,
+            "bids": ladder(OrderSide.BUY),
+            "asks": ladder(OrderSide.SELL),
+        }
+    )
+    update_id = first_update_id
+    for step in range(1, int(seconds * 10) + 1):
+        ts = start + timedelta(milliseconds=100 * step)
+        changed: dict[OrderSide, list[list[str]]] = {OrderSide.BUY: [], OrderSide.SELL: []}
+        for (side, i), quantity in list(queues.items()):
+            chance = activity[i] if i < len(activity) else 0.0
+            if rng.random() < chance:
+                queues[side, i] = round(quantity / 2, 6)
+            elif quantity < full and rng.random() < 0.5:
+                queues[side, i] = full
+            else:
+                continue
+            changed[side].append([str(prices[side][i]), str(queues[side, i])])
+            if i == 0 and queues[side, i] < quantity:
+                repo.trades.append(
+                    {
+                        "ts": ts,
+                        "symbol": SYMBOL,
+                        "px": str(prices[side][i]),
+                        "sz": str(quantity - queues[side, i]),
+                        "aggressor": "S" if side is OrderSide.BUY else "B",
+                        "trade_id": len(repo.trades) + 1,
+                    }
+                )
+        repo.diffs.append(
+            {
+                "ts": ts,
+                "symbol": SYMBOL,
+                "u_from": update_id + 1,
+                "u_to": update_id + 1,
+                "bids": changed[OrderSide.BUY],
+                "asks": changed[OrderSide.SELL],
+            }
+        )
+        update_id += 1
+    return update_id
