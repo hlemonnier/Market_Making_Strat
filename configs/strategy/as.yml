@@ -3,8 +3,8 @@ refresh_ms: 120
 quote:
   ttl_ms: 1800
   min_spread_ticks: 1
-  max_spread_ticks: 16
-  max_shift_ticks: 25
+  max_spread_ticks: 5000  # cap of the half-spread, kept above the floor in fees.min_total_bps
+  max_shift_ticks: 1000  # inventory and signals together, around the mid
   size_base: 0.004
   size_floor: 0.0015
   size_decay: linear
@@ -22,20 +22,24 @@ micro:
   pegging: none
 hazard:
   A: 5.0
-  k: 100.0
+  k: 0.2  # per USD: the fill rate falls by 1/e every 5 USD away from the mid
   rho_min: 1.0e-6
   rho_max: 1.0e3
   kpi_enabled: false
-vol:
+vol:  # per square root of a second: 1.0e-4 is 1 bps
   ewma_half_life_s: 60
-  floor: 1.0e-4
+  interval_s: 1.0  # returns are measured over at least this long
+  floor: 1.0e-5
   ceil: 5.0e-2
 fees:
   maker_bps: 0.2
   taker_bps: 0.2
   edge_bps: 0.05
+  # Smallest distance between both quotes. Fills cost about 1 bps after one second at any
+  # distance, see docs/research/archive_backtest_2026-12.md.
+  min_total_bps: 4.0
 ev:
-  place_min_bps: 0.1
+  place_min_bps: 0.1  # after the maker fee
   replace_improve_bps: 0.1
   replace_cooldown_ms: 500  # also the wait after the venue refuses a quote
 deterministic:
@@ -45,19 +49,22 @@ autocal:
   interval_s: 900
   window_s: 1800
   fill_ratio_target: 0.35
-  ticks_target: 3.0
-  fee_floor_weight: 1.2
+  ticks_target: 100  # shift of the reservation price at qmax
 v15:
   replace:
     w: { drift: 0.25, ofi: 0.25, vol: 0.2, spread_gap: 0.2, ttl: 0.1 }
     theta: 0.73
     min_hold_ms: 1000
   skew:
+    # Shift of the reservation price in bps: per unit of OFI (-1 to 1) and of imbalance (0 to 1).
     use_ofi: true
-    beta_ofi: 0.5
+    beta_ofi_bps: 0.18
     use_imbalance: true
-    beta_imb: 0.8
-    max_shift_ticks: 6
+    beta_imb_bps: 0.75
+    max_shift_bps: 1.0
+  gate:  # moves of the mid over 200 ms that stop quoting on both sides, or on one
+    skip_ticks: 0.8
+    one_side_ticks: 0.3
   tau:
     enable: true
     base_s: 2.0
@@ -70,9 +77,10 @@ v15:
   killswitch:
     maker_share_min_pct: 60
     dd_usd: -500
-    sigma_p99: 0.05
+    sigma_p99: 0.001  # 10 bps, reached in the crash of 2024-03-05
     cancels_per_min_max: 800
-    tox_bps_500ms: -1.5
+    tox_bps_500ms: -1.5  # mean over 5 minutes, once there are tox_min_fills
+    tox_min_fills: 5
     cooldown_s: 90
   toxicity:
     horizon_ms: 500

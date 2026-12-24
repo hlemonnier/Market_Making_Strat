@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from statistics import pstdev
 from typing import Any, Mapping, Sequence
 
-from core.gamma import solve_gamma_for_target
+from core.gamma import gamma_for_inventory_shift
 from core.types import OrderSide
+from core.volatility import SampledVolatility
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 
@@ -18,12 +18,6 @@ EPS = 1e-12
 
 
 LOGGER = logging.getLogger(__name__)
-
-
-def _alpha_from_half_life(half_life: float, dt: float) -> float:
-    if half_life <= 0 or dt <= 0:
-        return 1.0
-    return 1.0 - math.exp(-math.log(2.0) * dt / half_life)
 
 
 def _clamp(value: float, minimum: float, maximum: float) -> float:
@@ -80,32 +74,19 @@ class ASAutoCalibrator:
         risk_cfg = strategy_config.get("risk", {})
         vol_cfg = strategy_config.get("vol", {})
         hazard_cfg = strategy_config.get("hazard", {})
-        fees_cfg = strategy_config.get("fees", {})
-        autocal_cfg = strategy_config.get("autocal", {})
 
         symbol_meta = quote_cfg.get("symbol_meta")
         # Tick/lot size come from settings meta, inject via controller; fallback to typical defaults
         self.tick_size = float(symbol_meta.get("tick_size", 0.01)) if symbol_meta else 0.01
         ttl_ms = float(quote_cfg.get("ttl_ms", 2000)) if quote_cfg else 2000.0
         self.ttl_seconds = max(ttl_ms / 1000.0, 1e-3)
-        self.min_spread_ticks = float(quote_cfg.get("min_spread_ticks", 1))
         self.qmax = float(risk_cfg.get("qmax", 0.1))
         self.half_life_s = float(vol_cfg.get("ewma_half_life_s", 60.0))
-        self.sigma_floor = max(float(vol_cfg.get("floor", 1e-4)), 5e-5)
+        self.sigma_floor = float(vol_cfg.get("floor", 1e-5))
         self.sigma_ceil = min(float(vol_cfg.get("ceil", 5e-2)), 5e-2)
-        self.variance_dt_floor = max(float(vol_cfg.get("variance_dt_floor_s", 0.05)), 1e-6)
+        self.volatility_interval_s = float(vol_cfg.get("interval_s", 1.0))
         self.hazard_fallback_A = float(hazard_cfg.get("A", 5.0))
         self.hazard_fallback_k = float(hazard_cfg.get("k", 100.0))
-        maker_bps = float(fees_cfg.get("maker_bps", 0.0))
-        taker_bps = float(fees_cfg.get("taker_bps", maker_bps))
-        edge_bps = float(fees_cfg.get("edge_bps", fees_cfg.get("safety_bps", 0.0)) or 0.0)
-        explicit_floor_bps = float(fees_cfg.get("min_total_bps", 0.0) or 0.0)
-        round_trip_bps = 2.0 * (taker_bps if taker_bps > 0.0 else maker_bps)
-        self.fee_floor_bps = max(explicit_floor_bps, round_trip_bps + edge_bps, 0.0)
-        self.fee_floor_weight = float(autocal_cfg.get("fee_floor_weight", 1.0))
-
-        self.gamma_min = 1e-7
-        self.gamma_max = 1e-3
         self._last_mid_estimate: float | None = None
 
         self.prev_params: Mapping[str, Any] | None = None
@@ -127,7 +108,6 @@ class ASAutoCalibrator:
         gamma = self._calibrate_gamma(
             sigma_rel=sigma,
             tau=tau,
-            hazard_k=hazard_params.k,
             mid_reference=mid_ref,
         )
         spread_scale = self._calibrate_spread_scale(exposures)
@@ -169,41 +149,19 @@ class ASAutoCalibrator:
     async def _estimate_sigma(
         self, start_ts: datetime, end_ts: datetime
     ) -> tuple[float, float | None]:
-        prev_mid = None
-        prev_ts = None
-        ewma_var = 0.0
+        volatility = SampledVolatility(
+            half_life_s=self.half_life_s, interval_s=self.volatility_interval_s
+        )
         last_mid = self._last_mid_estimate
         async for row in self.repo.iter_bbo(self.symbol, start_ts=start_ts, end_ts=end_ts):
-            ts: datetime = row["ts"]
             bid = float(row["bid"])
             ask = float(row["ask"])
             if bid <= 0 or ask <= 0:
                 continue
-            mid = (bid + ask) / 2.0
-            last_mid = mid
-            if prev_mid is None or prev_ts is None:
-                prev_mid = mid
-                prev_ts = ts
-                continue
-            dt = (ts - prev_ts).total_seconds()
-            if dt <= 0:
-                continue
-            alpha = _alpha_from_half_life(self.half_life_s, dt)
-            prev_mid = max(prev_mid, 1e-12)
-            try:
-                log_ret = math.log(mid / prev_mid)
-            except (ValueError, ZeroDivisionError):
-                prev_mid = mid
-                prev_ts = ts
-                continue
-            dt_eff = max(dt, self.variance_dt_floor)
-            sqrt_dt = math.sqrt(dt_eff)
-            scaled = log_ret / sqrt_dt
-            ewma_var = (1 - alpha) * ewma_var + alpha * scaled * scaled
-            prev_mid = mid
-            prev_ts = ts
+            last_mid = (bid + ask) / 2.0
+            volatility.update(row["ts"], last_mid)
 
-        sigma = ewma_var**0.5 if ewma_var > 0 else self.sigma_floor
+        sigma = volatility.value
         sigma = _clamp(sigma, self.sigma_floor, self.sigma_ceil)
         if self.prev_params is not None and "sigma" in self.prev_params:
             sigma = _ema(sigma, float(self.prev_params["sigma"]), self.smoothing_alpha)
@@ -251,50 +209,17 @@ class ASAutoCalibrator:
         *,
         sigma_rel: float,
         tau: float,
-        hazard_k: float,
         mid_reference: float | None,
     ) -> float:
-        prev_gamma = (
-            float(self.prev_params["gamma"])
-            if self.prev_params and "gamma" in self.prev_params
-            else None
-        )
         mid = mid_reference if mid_reference and mid_reference > 0 else self._last_mid_estimate
         if mid is None or mid <= 0:
             mid = 1.0
-        sigma_abs = max(sigma_rel * mid, 1e-8)
-        target_ticks = self.ticks_target
-        min_ticks = max(self.min_spread_ticks, 0.0)
-        if self.fee_floor_bps > 0.0 and mid > 0.0 and self.tick_size > 0.0:
-            total_spread_px = (self.fee_floor_bps / 10_000.0) * mid
-            half_spread_px = total_spread_px / 2.0
-            ticks_from_fees = half_spread_px / self.tick_size
-            min_ticks = max(min_ticks, ticks_from_fees * max(self.fee_floor_weight, 0.0))
-        target_ticks = max(target_ticks, min_ticks)
-        delta_target = max(target_ticks * self.tick_size, EPS)
-        tau_eff = min(max(tau, 1e-3), self.ttl_seconds)
-        qmax = max(self.qmax, EPS)
-        initial = delta_target / max(qmax * (sigma_abs**2) * tau_eff, 1e-12)
-        if prev_gamma is not None and prev_gamma > 0:
-            initial = prev_gamma
-        gamma_candidate = solve_gamma_for_target(
-            delta_target=delta_target,
-            sigma_abs=sigma_abs,
-            tau=tau_eff,
-            k=hazard_k,
-            initial=initial,
-            min_gamma=self.gamma_min,
-            max_gamma=self.gamma_max,
-            iterations=1,
+        return gamma_for_inventory_shift(
+            shift=self.ticks_target * self.tick_size,
+            inventory=self.qmax,
+            sigma_abs=sigma_rel * mid,
+            tau=tau,
         )
-        gamma_smoothed = _ema(gamma_candidate, prev_gamma, self.smoothing_alpha)
-        gamma_limited = _clamp_change(gamma_smoothed, prev_gamma, 0.1)
-        gamma_final = _clamp(gamma_limited, self.gamma_min, self.gamma_max)
-        if math.isclose(gamma_final, self.gamma_min, rel_tol=0.0, abs_tol=1e-12):
-            LOGGER.warning("Gamma hit lower clamp %.2e", self.gamma_min)
-        elif math.isclose(gamma_final, self.gamma_max, rel_tol=0.0, abs_tol=1e-12):
-            LOGGER.warning("Gamma hit upper clamp %.2e", self.gamma_max)
-        return gamma_final
 
     def _calibrate_spread_scale(self, exposures: Sequence[Mapping[str, Any]]) -> float:
         prev_scale = (

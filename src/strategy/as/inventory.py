@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from statistics import mean
+from fractions import Fraction
 from typing import Deque, Optional, Tuple
 
 from core.types import Fill, OrderSide
@@ -46,6 +46,9 @@ class InventoryManager:
         self.cancel_timestamps: Deque[datetime] = deque()
         self._fill_samples: Deque[Tuple[datetime, bool]] = deque()
         self._toxicity_samples: Deque[Tuple[datetime, float]] = deque()
+        self._toxicity_total = Fraction()  # Exact, so removing old samples leaves no residue.
+        self._session_toxicity = 0.0
+        self._session_toxicity_count = 0
 
         self._killswitched_until: datetime | None = None
         self._kill_reason: str | None = None
@@ -61,6 +64,7 @@ class InventoryManager:
         self.cancel_timestamps.clear()
         self._fill_samples.clear()
         self._toxicity_samples.clear()
+        self._toxicity_total = Fraction()
         self._killswitched_until = None
         self._kill_reason = None
 
@@ -100,7 +104,10 @@ class InventoryManager:
         if ts.tzinfo is None:
             ts = ts.replace(tzinfo=timezone.utc)
         self._toxicity_samples.append((ts, tox_bps))
-        self._prune_pairs(self._toxicity_samples, self._TOXICITY_WINDOW, ts)
+        self._toxicity_total += Fraction(tox_bps)
+        self._session_toxicity += tox_bps
+        self._session_toxicity_count += 1
+        self._prune_toxicity(ts)
 
     # ------------------------------------------------------------------
     # Kill switch evaluation
@@ -113,6 +120,10 @@ class InventoryManager:
                 return True
             self._killswitched_until = None
             self._kill_reason = None
+            # Nothing traded meanwhile, so the fills that stopped us would stop us again.
+            self._fill_samples.clear()
+            self._toxicity_samples.clear()
+            self._toxicity_total = Fraction()
 
         triggers: list[str] = []
         adv = self.kill_switch_adv
@@ -137,7 +148,8 @@ class InventoryManager:
             triggers.append("maker_share")
 
         tox_mean = self._toxicity_mean(now)
-        if tox_mean is not None and tox_mean <= adv.tox_bps_500ms:
+        enough_fills = len(self._toxicity_samples) >= adv.tox_min_fills
+        if tox_mean is not None and enough_fills and tox_mean <= adv.tox_bps_500ms:
             triggers.append("toxicity")
 
         if triggers:
@@ -159,6 +171,11 @@ class InventoryManager:
             return False
         return True
 
+    def reduces(self, side: OrderSide) -> bool:
+        """Tell whether a fill on ``side`` brings the position closer to zero."""
+
+        return self.inventory < 0 if side is OrderSide.BUY else self.inventory > 0
+
     def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]:
         ts = self._ensure_ts(now)
         maker_share = self._maker_share_pct(ts)
@@ -174,6 +191,11 @@ class InventoryManager:
             "cash": self.cash,
             "maker_share_pct_5m": maker_share,
             "toxic_bps_500ms_mean": tox_mean,
+            "toxic_bps_500ms_session_mean": (
+                self._session_toxicity / self._session_toxicity_count
+                if self._session_toxicity_count
+                else None
+            ),
             "cancels_per_min": float(cancels),
             "killswitch_active": killswitch_active,
             "killswitch_reason": self._kill_reason,
@@ -196,10 +218,15 @@ class InventoryManager:
         return 100.0 * maker / total
 
     def _toxicity_mean(self, now: datetime) -> Optional[float]:
-        self._prune_pairs(self._toxicity_samples, self._TOXICITY_WINDOW, now)
+        self._prune_toxicity(now)
         if not self._toxicity_samples:
             return None
-        return mean(value for _, value in self._toxicity_samples)
+        return float(self._toxicity_total / len(self._toxicity_samples))
+
+    def _prune_toxicity(self, now: datetime) -> None:
+        while self._toxicity_samples and now - self._toxicity_samples[0][0] > self._TOXICITY_WINDOW:
+            _, tox_bps = self._toxicity_samples.popleft()
+            self._toxicity_total -= Fraction(tox_bps)
 
     def _prune_datetimes(self, series: Deque[datetime], window: timedelta, now: datetime) -> None:
         while series and now - series[0] > window:
@@ -207,7 +234,7 @@ class InventoryManager:
 
     def _prune_pairs(
         self,
-        series: Deque[Tuple[datetime, float]] | Deque[Tuple[datetime, bool]],
+        series: Deque[Tuple[datetime, bool]],
         window: timedelta,
         now: datetime,
     ) -> None:

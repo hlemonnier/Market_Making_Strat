@@ -104,7 +104,7 @@ def test_replay_trades_the_recorded_market_and_reconciles_pnl(monkeypatch, tmp_p
     assert session.fills
     assert all(T0 <= fill["ts"] <= end for fill in session.fills)
     assert [f["ts"] for f in session.fills] == sorted(f["ts"] for f in session.fills)
-    assert all(59_990 < fill["px"] < 60_010 for fill in session.fills)
+    assert all(59_950 < fill["px"] < 60_050 for fill in session.fills)
     for fill in session.fills:
         assert fill["liquidity"] == "MAKER"
         assert fill["px"] == session.repo.orders[fill["order_id"]]["px"]

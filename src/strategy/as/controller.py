@@ -16,7 +16,7 @@ import yaml
 from core.clock import Clock, LiveClock, ReplayClock
 from core.config import Settings
 from core.eventbus import EventBus
-from core.gamma import solve_gamma_for_target
+from core.gamma import gamma_for_inventory_shift
 from core.types import Fill, MarketDataEvent, OrderSide
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
@@ -152,7 +152,7 @@ class AvellanedaStoikovV1:
             ceil=float(vol_cfg.get("ceil", 5e-2)),
             tick_size=self.tick_size,
             velocity_window_s=max(self.v15_config.latency.lookback_ms / 1000.0, 0.05),
-            variance_dt_floor_s=float(vol_cfg.get("variance_dt_floor_s", 0.05)),
+            volatility_interval_s=float(vol_cfg.get("interval_s", 1.0)),
         )
         self.hazard_fallback = HazardParams(
             A=float(hazard_cfg.get("A", 5.0)),
@@ -188,7 +188,8 @@ class AvellanedaStoikovV1:
         self.kappa = float(params_cfg.get("kappa", 1.5))
         # tau is the risk horizon; reuse window_seconds if available
         self.tau = float(params_cfg.get("window_seconds", 120))
-        self._ticks_target = float(params_cfg.get("ticks_target", 3.0))
+        autocal_cfg = config.get("autocal", {})
+        self._ticks_target = float(autocal_cfg.get("ticks_target", 3.0))
         self.config.setdefault("params", {})
 
         self._tau_effective = self.tau
@@ -218,7 +219,6 @@ class AvellanedaStoikovV1:
 
     async def bootstrap(self) -> None:
         await self._load_hazard_params()
-        await self._refresh_mm_params(force=True)
 
     async def run(self) -> None:
         """Quote until cancelled. In a replay, schedule the steps and return."""
@@ -244,13 +244,13 @@ class AvellanedaStoikovV1:
         clock.call_later(refresh, step)
 
     async def _step(self) -> None:
-        # A replay keeps the parameters it started with.
-        if not isinstance(self.clock, ReplayClock):
-            await self._refresh_mm_params()
-        snapshot = self.features.snapshot()
-        mid = snapshot.mid
-        if mid is None:
+        mid = self.features.mid
+        if mid is None or mid <= 0:
             return
+        await self._refresh_mm_params(mid=mid)
+        # Only now: the market moves while the database answers.
+        snapshot = self.features.snapshot()
+        mid = snapshot.mid or mid
 
         now = snapshot.ts or self.clock.now()
         sigma_rel = max(snapshot.sigma, 0.0)
@@ -328,7 +328,11 @@ class AvellanedaStoikovV1:
                 if candidate.side not in allowed_sides:
                     continue
                 ev_bps = self._candidate_ev(candidate)
-                if ev_bps is not None and ev_bps < self.ev_threshold_bps:
+                if (
+                    ev_bps is not None
+                    and ev_bps < self.ev_threshold_bps
+                    and not self.inventory_mgr.reduces(candidate.side)
+                ):
                     continue
                 if not self.inventory_mgr.side_allowed(candidate.side):
                     continue
@@ -479,17 +483,12 @@ class AvellanedaStoikovV1:
         cfg = self.v15_config.skew
         shift = 0.0
         if cfg.use_ofi:
-            shift += cfg.beta_ofi * snapshot.ofi_0p5 * self.tick_size
+            shift += cfg.beta_ofi_bps * snapshot.ofi_0p5
         if cfg.use_imbalance and snapshot.imbalance is not None:
-            shift += cfg.beta_imb * (snapshot.imbalance - 0.5) * self.tick_size
+            shift += cfg.beta_imb_bps * (snapshot.imbalance - 0.5)
+        shift = min(max(shift, -cfg.max_shift_bps), cfg.max_shift_bps)
 
-        max_shift = min(cfg.max_shift_ticks, self.quote_config.max_shift_ticks) * self.tick_size
-        if shift > max_shift:
-            shift = max_shift
-        elif shift < -max_shift:
-            shift = -max_shift
-
-        adjusted = reservation + shift
+        adjusted = reservation + shift * reservation / 10_000.0
         if snapshot.mid is not None:
             max_config_shift = self.quote_config.max_shift_ticks * self.tick_size
             upper = snapshot.mid + max_config_shift
@@ -620,8 +619,10 @@ class AvellanedaStoikovV1:
         if mid <= 0.0:
             return 0.0
         spread_component = (half_spread / mid) * 10_000.0
-        shift = self.gamma * (sigma_abs**2) * tau * self.inventory_mgr.inventory
-        shift_bps = abs(shift) / mid * 10_000.0
+        shift = self.gamma * (sigma_abs**2) * tau * abs(self.inventory_mgr.inventory)
+        # The reservation price does not move further than this either.
+        shift = min(shift, self.quote_config.max_shift_ticks * self.tick_size)
+        shift_bps = shift / mid * 10_000.0
         drift_px = snapshot.mid_drift_px_0p2
         drift_penalty = abs(drift_px) / mid * 10_000.0
         if drift_px < 0 and side is OrderSide.BUY:
@@ -636,7 +637,8 @@ class AvellanedaStoikovV1:
         ofi_threshold = snapshot.ofi_abs_p95 if snapshot.ofi_abs_p95 > 0 else 0.25
         ofi_excess = max(0.0, abs(snapshot.ofi_0p5) - ofi_threshold)
         ofi_penalty = ofi_excess * spread_component
-        ev = spread_component - shift_bps - drift_penalty - inventory_penalty - ofi_penalty
+        ev = spread_component - self.maker_fee_bps
+        ev -= shift_bps + drift_penalty + inventory_penalty + ofi_penalty
         return float(ev)
 
     def _directional_gate(
@@ -649,11 +651,12 @@ class AvellanedaStoikovV1:
         allowed = {OrderSide.BUY, OrderSide.SELL}
         skip = False
         mode = "bilateral"
-        if drift_abs >= 0.8:
+        cfg = self.v15_config.gate
+        if drift_abs >= cfg.skip_ticks:
             allowed = set()
             skip = True
             mode = "skip"
-        elif drift_abs > 0.3 or ofi_abs > ofi_threshold:
+        elif drift_abs > cfg.one_side_ticks or ofi_abs > ofi_threshold:
             if drift_ticks > 0:
                 allowed = {OrderSide.BUY}
                 mode = "bid_only"
@@ -741,6 +744,9 @@ class AvellanedaStoikovV1:
         metrics["inventory"] = inventory_metrics
         metrics["maker_share_pct_5m"] = inventory_metrics.get("maker_share_pct_5m")
         metrics["toxic_bps_500ms_mean"] = inventory_metrics.get("toxic_bps_500ms_mean")
+        metrics["toxic_bps_500ms_session_mean"] = inventory_metrics.get(
+            "toxic_bps_500ms_session_mean"
+        )
         if inventory_metrics.get("killswitch_reason"):
             metrics["kill_switch_reason"] = inventory_metrics.get("killswitch_reason")
         metrics.update(self.router.metrics_snapshot())
@@ -762,18 +768,25 @@ class AvellanedaStoikovV1:
         else:
             self.hazard_params = self.hazard_fallback
 
-    async def _refresh_mm_params(self, force: bool = False) -> None:
+    async def _refresh_mm_params(self, *, mid: float) -> None:
+        """Load stored parameters, which need a price to be turned into a risk aversion.
+
+        A replay loads them once, and only if they existed at the recorded time. Later ones
+        were calibrated on data that the strategy could not have seen.
+        """
+
         if self.repo is None:
             return
         now = self.clock.now()
-        if (
-            not force
-            and self._last_params_check_ts is not None
-            and now - self._last_params_check_ts < self._param_refresh_interval
+        replaying = isinstance(self.clock, ReplayClock)
+        if self._last_params_check_ts is not None and (
+            replaying or now - self._last_params_check_ts < self._param_refresh_interval
         ):
             return
         self._last_params_check_ts = now
-        row = await self.repo.latest_mm_params(self.settings.symbol)
+        row = await self.repo.latest_mm_params(
+            self.settings.symbol, before=now if replaying else None
+        )
         if not row:
             return
         ts = row.get("ts")
@@ -803,32 +816,15 @@ class AvellanedaStoikovV1:
             sigma_candidate = max(self.features.sigma_last, 1e-6)
         sigma_rel = max(sigma_candidate, 1e-6)
 
-        mid = self.features.mid
-        if mid is None or mid <= 0:
-            mid = float(self.settings.symbol_meta.get("mid_hint", 1.0))
-            if mid <= 0:
-                mid = 1.0
         sigma_abs = max(sigma_rel * mid, 1e-8)
-        delta_target = max(self._ticks_target * self.tick_size, 1e-9)
         tau_eff = max(min(self.tau, ttl_seconds), 1e-3)
         qmax = max(self.inventory_mgr.qmax, 1e-9)
-        gamma_seed = delta_target / max(qmax * (sigma_abs**2) * tau_eff, 1e-12)
-        hazard = self.hazard_params or self.hazard_fallback
-        gamma_calc = solve_gamma_for_target(
-            delta_target=delta_target,
+        self.gamma = gamma_for_inventory_shift(
+            shift=self._ticks_target * self.tick_size,
+            inventory=qmax,
             sigma_abs=sigma_abs,
             tau=tau_eff,
-            k=hazard.k,
-            initial=gamma_seed,
-            min_gamma=1e-7,
-            max_gamma=1e-3,
-            iterations=1,
         )
-        self.gamma = gamma_calc
-        if abs(self.gamma - 1e-7) <= 1e-12:
-            LOGGER.warning("Gamma clamped to lower bound 1e-7")
-        elif abs(self.gamma - 1e-3) <= 1e-12:
-            LOGGER.warning("Gamma clamped to upper bound 1e-3")
         shift_ticks = (self.gamma * (sigma_abs**2) * tau_eff * qmax) / max(self.tick_size, 1e-9)
         params_section = self.config.setdefault("params", {})
         params_section.update(

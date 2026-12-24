@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 
 def _iso(ts: datetime | str | None) -> str | None:
@@ -32,47 +33,76 @@ def _parse_ts(value: object) -> datetime | None:
         return None
 
 
+@dataclass(slots=True)
+class AverageCostPosition:
+    """Cash, position and realised PnL of a sequence of fills.
+
+    ``realized`` is the profit of closed quantity against its average entry price, less every
+    fee paid so far, including those of a position that is still open. Net PnL is
+    ``cash + inventory * mark``, and what it has beyond ``realized`` is unrealised.
+    """
+
+    cash: float = 0.0
+    inventory: float = 0.0
+    average_cost: float = 0.0
+    realized: float = 0.0
+
+    def apply(self, *, buy: bool, qty: float, price: float, fee: float) -> None:
+        change = qty if buy else -qty
+        before = self.inventory
+        self.cash -= price * change
+        self.cash -= fee
+        self.inventory += change
+        self.realized -= fee
+        if before * change >= 0:
+            if self.inventory:
+                entry = before * self.average_cost + change * price
+                self.average_cost = entry / self.inventory
+            return
+        closed = min(abs(before), qty)
+        gain = price - self.average_cost
+        self.realized += closed * (gain if before > 0 else -gain)
+        if qty > closed:
+            self.average_cost = price
+
+
 def _build_timeseries(fills: Iterable[Mapping[str, Any]]) -> dict[str, list]:
     entries: list[tuple[datetime, float, float, float]] = []
-    cash = 0.0
-    inventory = 0.0
+    position = AverageCostPosition()
     dated = [(ts, row) for row in fills if (ts := _parse_ts(row.get("ts"))) is not None]
     for ts_dt, row in sorted(dated, key=lambda pair: pair[0].timestamp()):
-        qty = float(row.get("qty", 0.0))
         price = float(row.get("px", 0.0))
-        fee = float(row.get("fee", 0.0))
-        side = (row.get("side") or "").upper()
-        if side == "BUY":
-            cash -= price * qty
-            inventory += qty
-        else:
-            cash += price * qty
-            inventory -= qty
-        cash -= fee
-        equity = cash + inventory * price
-        entries.append((ts_dt, cash, inventory, equity))
+        position.apply(
+            buy=(row.get("side") or "").upper() == "BUY",
+            qty=float(row.get("qty", 0.0)),
+            price=price,
+            fee=float(row.get("fee", 0.0)),
+        )
+        equity = position.cash + position.inventory * price
+        entries.append((ts_dt, position.realized, position.inventory, equity))
     return {
         "timestamps": [_iso(ts) for ts, *_ in entries],
-        "realized": [round(cash, 6) for _, cash, _, _ in entries],
+        "realized": [round(realized, 6) for _, realized, _, _ in entries],
         "inventory": [round(inv, 6) for _, _, inv, _ in entries],
         "equity": [round(eq, 6) for _, _, _, eq in entries],
     }
 
 
-def _build_ttf_samples(exposures: Iterable[Mapping[str, Any]]) -> list[float]:
-    samples: list[float] = []
-    for row in exposures:
-        fills_cnt = int(row.get("fills_cnt", 0))
-        if fills_cnt <= 0:
+def _build_ttf_samples(
+    orders: Iterable[Mapping[str, Any]], fills: Iterable[Mapping[str, Any]]
+) -> list[float]:
+    """Return the seconds from submission to first fill of each filled order."""
+
+    submitted = {str(row.get("id")): _parse_ts(row.get("ts_submit")) for row in orders}
+    waits: dict[str, float] = {}
+    for row in fills:
+        order_id = str(row.get("order_id"))
+        start, end = submitted.get(order_id), _parse_ts(row.get("ts"))
+        if start is None or end is None:
             continue
-        time_exposed = row.get("time_exposed")
-        if time_exposed is None:
-            continue
-        try:
-            samples.append(float(time_exposed))
-        except (TypeError, ValueError):
-            continue
-    return samples
+        wait = max(end.timestamp() - start.timestamp(), 0.0)
+        waits[order_id] = min(wait, waits.get(order_id, wait))
+    return [round(wait, 6) for wait in waits.values()]
 
 
 def _section(value: object) -> Mapping[str, Any]:
@@ -82,12 +112,12 @@ def _section(value: object) -> Mapping[str, Any]:
 def render_html_report(
     *,
     summary: Mapping[str, Any],
-    fills: Iterable[Mapping[str, Any]],
-    exposures: Iterable[Mapping[str, Any]],
+    orders: Sequence[Mapping[str, Any]],
+    fills: Sequence[Mapping[str, Any]],
     output_path: Path,
 ) -> None:
     timeseries = _build_timeseries(fills)
-    ttf_samples = _build_ttf_samples(exposures)
+    ttf_samples = _build_ttf_samples(orders, fills)
     strategy = _section(summary.get("strategy"))
     pnl_section = _section(summary.get("pnl"))
     market = _section(summary.get("market"))
@@ -143,7 +173,7 @@ def render_html_report(
         <table>
           <tr><th>Net (mid)</th><td>{round(pnl_section.get('pnl_net_mid') or 0, 4)}</td></tr>
           <tr><th>Net (bid/ask)</th><td>{round(pnl_section.get('pnl_net_bidask') or 0, 4)}</td></tr>
-          <tr><th>Realized</th><td>{round(pnl_section.get('pnl_realized') or 0, 4)}</td></tr>
+          <tr><th>Realized (after fees)</th><td>{round(pnl_section.get('pnl_realized') or 0, 4)}</td></tr>
           <tr><th>Unrealized (mid)</th><td>{round(pnl_section.get('pnl_unrealized_mid') or 0, 4)}</td></tr>
           <tr><th>Unrealized (bid/ask)</th><td>{round(pnl_section.get('pnl_unrealized_bidask') or 0, 4)}</td></tr>
           <tr><th>Fees</th><td>{round(pnl_section.get('fees_total') or 0, 4)}</td></tr>
@@ -179,7 +209,7 @@ def render_html_report(
 
     <div class=\"grid\">
       <div class=\"card\">
-        <h2>Realized PnL & Equity</h2>
+        <h2>Realized PnL (after fees) & Equity</h2>
         <canvas id=\"chartPnl\" height=\"200\"></canvas>
       </div>
       <div class=\"card\">
@@ -187,7 +217,7 @@ def render_html_report(
         <canvas id=\"chartInventory\" height=\"200\"></canvas>
       </div>
       <div class=\"card\">
-        <h2>TTF Histogram</h2>
+        <h2>Time to First Fill by Order</h2>
         <canvas id=\"chartTtf\" height=\"200\"></canvas>
       </div>
       <div class=\"card\">

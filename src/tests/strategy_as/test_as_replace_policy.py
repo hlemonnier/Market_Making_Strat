@@ -99,6 +99,9 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
     assert [topic for topic, _ in bus.messages] == ["orders_in"]
     bus.messages.clear()
 
+    placed = router.active_quote(OrderSide.BUY)
+    assert placed is not None
+
     # Move price by more than one tick -> trigger cancel & new order
     updated = QuoteCandidate(side=OrderSide.BUY, price=100.03, quantity=0.01, delta_ticks=1)
     replace_now = now + timedelta(milliseconds=600)
@@ -121,7 +124,12 @@ async def test_router_replaces_on_tick_difference_and_ttl() -> None:
     )
     await router.process(quotes=[updated], now=replace_now, mid=100.05, snapshot=reactive_snapshot)
     assert [topic for topic, _ in bus.messages] == ["order_cancel", "orders_in"]
-    assert exposures.stopped  # cancel triggered stop logging
+    # The first order can still trade, so its exposure lasts until the cancel is confirmed.
+    assert not exposures.stopped
+    cancelled = placed.order
+    cancelled.mark_cancelled(replace_now)
+    await router.on_order_update(cancelled)
+    assert exposures.stopped == [cancelled.order_id]
     bus.messages.clear()
 
     # Set timestamp beyond TTL to trigger replace even if same price

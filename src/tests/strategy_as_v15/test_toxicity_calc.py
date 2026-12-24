@@ -9,7 +9,11 @@ from typing import Protocol
 
 import pytest
 
+from core.config import Settings
+from core.eventbus import EventBus
 from core.types import OrderSide
+from simulator.rules import PaperRules
+from tests.offline_market import SYMBOL, VENUE
 
 controller_mod = importlib.import_module("strategy.as.controller")
 inventory_mod = importlib.import_module("strategy.as.inventory")
@@ -95,3 +99,17 @@ def test_toxicity_bps_signs_follow_quote_side() -> None:
 
     metrics = controller.inventory_mgr.metrics_snapshot(now=ts_eval_sell + timedelta(seconds=1))
     assert metrics["toxic_bps_500ms_mean"] == pytest.approx(0.0)
+
+
+def test_the_report_finds_the_session_toxicity() -> None:
+    settings = Settings.load(VENUE, symbol=SYMBOL)
+    controller = AvellanedaStoikovV1(
+        settings=settings,
+        rules=PaperRules.from_settings(settings, symbol=SYMBOL),
+        bus=EventBus(),
+        repo=None,
+        config={},
+    )
+    controller.inventory_mgr.record_toxicity(datetime(2023, 1, 1, tzinfo=timezone.utc), -3.0)
+    # The report only reads the first level of these metrics.
+    assert controller.metrics_snapshot()["toxic_bps_500ms_session_mean"] == -3.0

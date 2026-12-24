@@ -2,20 +2,61 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, insort
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from math import exp, log
-from statistics import median
 from typing import Any, Deque, Iterable, List, Optional, Tuple
 
 from core.types import EventType, MarketDataEvent
+from core.volatility import SampledVolatility
 
 
-def _decay_constant(half_life: float, dt: float) -> float:
-    if half_life <= 0 or dt <= 0:
-        return 1.0
-    return 1.0 - exp(-log(2.0) * dt / half_life)
+class RollingWindow:
+    """The latest samples of a series, with their values also kept in order.
+
+    Every strategy step reads a median or a percentile of up to 10,000 samples, of which only
+    a few are new.
+    """
+
+    def __init__(self, maxlen: int) -> None:
+        self._maxlen = maxlen
+        self._samples: Deque[Tuple[datetime, float]] = deque()
+        self._ordered: List[float] = []
+
+    def append(self, ts: datetime, value: float) -> None:
+        if len(self._samples) == self._maxlen:
+            self._drop_oldest()
+        self._samples.append((ts, value))
+        insort(self._ordered, value)
+
+    def prune(self, horizon_seconds: float, now: datetime) -> None:
+        horizon = timedelta(seconds=horizon_seconds)
+        while self._samples and now - self._samples[0][0] > horizon:
+            self._drop_oldest()
+
+    def median(self) -> float:
+        """Return the median, or 0 for an empty window."""
+
+        count = len(self._ordered)
+        if count == 0:
+            return 0.0
+        middle = count // 2
+        if count % 2:
+            return float(self._ordered[middle])
+        return (self._ordered[middle - 1] + self._ordered[middle]) / 2
+
+    def percentile(self, fraction: float) -> float:
+        """Return the nearest-rank percentile, or 0 for an empty window."""
+
+        if not self._ordered:
+            return 0.0
+        last = len(self._ordered) - 1
+        return self._ordered[max(0, min(int(round(fraction * last)), last))]
+
+    def _drop_oldest(self) -> None:
+        _, value = self._samples.popleft()
+        del self._ordered[bisect_left(self._ordered, value)]
 
 
 @dataclass
@@ -53,22 +94,22 @@ class FeatureExtractor:
         ofi_window_s: float = 0.5,
         depth_window_s: float = 300.0,
         velocity_window_s: float = 0.2,
-        variance_dt_floor_s: float = 0.05,
+        volatility_interval_s: float = 1.0,
     ) -> None:
-        self._half_life = max(half_life_s, 1e-3)
+        self._volatility = SampledVolatility(
+            half_life_s=half_life_s, interval_s=volatility_interval_s
+        )
         self._sigma_floor = floor
         self._sigma_ceil = ceil
         self._tick_size = max(tick_size, 1e-12)
         self._ofi_window = max(ofi_window_s, 0.1)
         self._depth_window = max(depth_window_s, 1.0)
         self._velocity_window = max(velocity_window_s, 0.05)
-        self._variance_dt_floor = max(variance_dt_floor_s, 1e-6)
 
-        self._last_mid_for_vol: float | None = None
+        self._last_mid: float | None = None
         self._prev_mid_snapshot: float | None = None
         self._last_ts: datetime | None = None
-        self._ewma_var: float = 0.0
-        self._sigma_samples: Deque[Tuple[datetime, float]] = deque(maxlen=3600)
+        self._sigma_samples = RollingWindow(maxlen=3_600)
 
         self._best_bid: float | None = None
         self._best_bid_qty: float | None = None
@@ -77,9 +118,9 @@ class FeatureExtractor:
 
         self._mid_history: Deque[Tuple[datetime, float]] = deque(maxlen=10_000)
         self._ofi_events: Deque[Tuple[datetime, float]] = deque(maxlen=2_000)
-        self._ofi_abs_samples: Deque[Tuple[datetime, float]] = deque(maxlen=10_000)
-        self._depth_samples_bid: Deque[Tuple[datetime, float]] = deque(maxlen=3_600)
-        self._depth_samples_ask: Deque[Tuple[datetime, float]] = deque(maxlen=3_600)
+        self._ofi_abs_samples = RollingWindow(maxlen=10_000)
+        self._depth_samples_bid = RollingWindow(maxlen=3_600)
+        self._depth_samples_ask = RollingWindow(maxlen=3_600)
         self._sigma_history_cache: Deque[float] = deque(maxlen=10_000)
         self._imbalance: float | None = None
         self._ofi_abs_window = max(self._ofi_window * 10.0, 30.0)
@@ -94,12 +135,13 @@ class FeatureExtractor:
         if mid is None:
             return
 
-        if self._last_mid_for_vol is None or self._last_ts is None:
-            self._last_mid_for_vol = mid
+        if self._last_mid is None or self._last_ts is None:
+            self._volatility.update(ts_event, mid)
+            self._last_mid = mid
             self._prev_mid_snapshot = mid
             self._last_ts = ts_event
             sigma = self.sigma
-            self._sigma_samples.append((ts_event, sigma))
+            self._sigma_samples.append(ts_event, sigma)
             self._sigma_history_cache.append(sigma)
             self._mid_history.append((ts_event, mid))
             return
@@ -107,23 +149,13 @@ class FeatureExtractor:
         dt = max((ts_event - self._last_ts).total_seconds(), 0.0)
         if dt <= 0:
             return
-        alpha = _decay_constant(self._half_life, dt)
-        prev_mid = max(self._last_mid_for_vol, 1e-12)
-        try:
-            log_ret = log(mid / prev_mid)
-        except (ValueError, ZeroDivisionError):
-            log_ret = 0.0
-        dt_eff = max(dt, self._variance_dt_floor)
-        sqrt_dt = dt_eff**0.5
-        scaled = log_ret / sqrt_dt
-        self._ewma_var = (1 - alpha) * self._ewma_var + alpha * scaled * scaled
-
-        self._prev_mid_snapshot = self._last_mid_for_vol
-        self._last_mid_for_vol = mid
+        self._volatility.update(ts_event, mid)
+        self._prev_mid_snapshot = self._last_mid
+        self._last_mid = mid
         self._last_ts = ts_event
 
         sigma = self.sigma
-        self._sigma_samples.append((ts_event, sigma))
+        self._sigma_samples.append(ts_event, sigma)
         self._sigma_history_cache.append(sigma)
 
         self._mid_history.append((ts_event, mid))
@@ -137,7 +169,7 @@ class FeatureExtractor:
 
     @property
     def sigma(self) -> float:
-        sigma = self._ewma_var**0.5 if self._ewma_var > 0 else 0.0
+        sigma = self._volatility.value
         if sigma < self._sigma_floor:
             return self._sigma_floor
         if sigma > self._sigma_ceil:
@@ -158,9 +190,9 @@ class FeatureExtractor:
         spread = None
         if bid is not None and ask is not None:
             spread = max(ask - bid, 0.0)
-        sigma_p50 = self._median(self._recent_sigma_values(now))
-        depth_median_bid = self._median(self._depth_values(self._depth_samples_bid, now))
-        depth_median_ask = self._median(self._depth_values(self._depth_samples_ask, now))
+        sigma_p50 = self._median(self._sigma_samples, 600.0, now)
+        depth_median_bid = self._median(self._depth_samples_bid, self._depth_window, now)
+        depth_median_ask = self._median(self._depth_samples_ask, self._depth_window, now)
         ofi_depth = self._ofi_depth(depth_median_bid + depth_median_ask)
         ofi = self._ofi_value(now, ofi_depth)
         velocity = self._mid_velocity(now)
@@ -192,10 +224,13 @@ class FeatureExtractor:
         """Return the first mid observed at or after ``ts`` if available."""
         if not self._mid_history:
             return None
-        for entry_ts, mid in self._mid_history:
-            if entry_ts >= ts:
-                return mid
-        return self._mid_history[-1][1] if self._mid_history[-1][0] <= ts else None
+        # Timestamps only increase and callers ask about recent ones, so start from the end.
+        found = self._mid_history[-1][1]
+        for entry_ts, mid in reversed(self._mid_history):
+            if entry_ts < ts:
+                break
+            found = mid
+        return found
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -262,8 +297,8 @@ class FeatureExtractor:
             self._ofi_events.append((ts, bid_contrib + ask_contrib))
             self._prune_time_series(self._ofi_events, self._ofi_window, ts)
             window_total = sum(value for _, value in self._ofi_events)
-            self._ofi_abs_samples.append((ts, abs(window_total)))
-            self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, ts)
+            self._ofi_abs_samples.append(ts, abs(window_total))
+            self._ofi_abs_samples.prune(self._ofi_abs_window, ts)
 
         bid_qty_current = self._best_bid_qty or 0.0
         ask_qty_current = self._best_ask_qty or 0.0
@@ -274,11 +309,11 @@ class FeatureExtractor:
             self._imbalance = None
 
         if bid_qty_current > 0:
-            self._depth_samples_bid.append((ts, bid_qty_current))
-            self._prune_time_series(self._depth_samples_bid, self._depth_window, ts)
+            self._depth_samples_bid.append(ts, bid_qty_current)
+            self._depth_samples_bid.prune(self._depth_window, ts)
         if ask_qty_current > 0:
-            self._depth_samples_ask.append((ts, ask_qty_current))
-            self._prune_time_series(self._depth_samples_ask, self._depth_window, ts)
+            self._depth_samples_ask.append(ts, ask_qty_current)
+            self._depth_samples_ask.prune(self._depth_window, ts)
 
     def _ofi_bid(
         self,
@@ -363,33 +398,17 @@ class FeatureExtractor:
         latest_mid = self._mid_history[-1][1]
         return latest_mid - reference_mid
 
-    def _recent_sigma_values(self, now: datetime | None) -> List[float]:
+    def _median(self, window: RollingWindow, horizon_s: float, now: datetime | None) -> float:
         if now is None:
-            return []
-        self._prune_time_series(self._sigma_samples, horizon_seconds=600.0, now=now)
-        return [value for _, value in self._sigma_samples]
-
-    def _depth_values(
-        self,
-        series: Deque[Tuple[datetime, float]],
-        now: datetime | None,
-    ) -> List[float]:
-        if now is None:
-            return []
-        self._prune_time_series(series, self._depth_window, now)
-        return [depth for _, depth in series]
+            return 0.0
+        window.prune(horizon_s, now)
+        return window.median()
 
     def _ofi_abs_percentile(self, now: datetime | None, percentile: float, depth: float) -> float:
         if now is None:
             return 0.0
-        self._prune_time_series(self._ofi_abs_samples, self._ofi_abs_window, now)
-        values = [value for _, value in self._ofi_abs_samples if value is not None]
-        if not values:
-            return 0.0
-        values.sort()
-        idx = int(round(percentile * (len(values) - 1)))
-        idx = max(0, min(idx, len(values) - 1))
-        return min(values[idx] / depth, 1.0)
+        self._ofi_abs_samples.prune(self._ofi_abs_window, now)
+        return min(self._ofi_abs_samples.percentile(percentile) / depth, 1.0)
 
     def _prune_time_series(
         self,
@@ -416,12 +435,6 @@ class FeatureExtractor:
             return float(value)
         except (TypeError, ValueError):
             return None
-
-    def _median(self, values: Iterable[float]) -> float:
-        materialized = [v for v in values if v is not None]
-        if not materialized:
-            return 0.0
-        return float(median(materialized))
 
 
 __all__ = ["FeatureExtractor", "FeatureSnapshot"]

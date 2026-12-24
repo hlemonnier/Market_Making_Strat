@@ -6,7 +6,7 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 - Unified configuration via `.env` and YAML profiles under `configs/`.
 - Live Binance Spot ingestion over multiplexed WebSockets with automatic exchange filter bootstrap.
 - Lightweight OMS with tick/lot/min-notional validation, inventory caps, and DAY-only lifecycle for paper trading.
-- Paper simulator with L1 and L2 engines that share order validation, inventory caps, time in force, stops, latency and maker/taker fees. L2 walks the book and models queue position. L1 fills up to the displayed best quantity.
+- Paper simulator with L1 and L2 engines that share order validation, inventory caps, time in force, stops, latency and maker/taker fees. L2 walks the book and models queue position. L1 fills up to the displayed best quantity. With `engine.queue_model: trades` in `configs/paper.yml`, both fill resting orders from the market's own trades instead.
 - Event-time replay of recorded sessions: equal data, configuration and `GLOBAL_SEED` give equal trades at any speed.
 - Avellaneda–Stoikov strategy loop that reacts to fills via the shared event bus and keeps inventory risk in check.
 - Accounting pipeline that tracks cash/position/fees and reports conservative PnL using the latest BBO.
@@ -29,6 +29,13 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 
 - The L2 engine needs a depth snapshot that connects to the recorded diffs. The ingestion process stores one after every connection. Sessions recorded before this was the case start with a gap, so the L2 engine has no book and logs an error: record them again.
 - Compare two runs with `python -m scripts.check_replay_hash <summary.json> --fills <fills.csv>`. Create the baseline first with `--update-baseline`; the one in `configs/baselines/` is an empty placeholder.
+
+## Backtest on public data
+`python -m scripts.backtest_archive --day 2024-03-12 --start 13 --hours 1` runs the strategy on one hour of best quotes and trades from Binance's public archive. It needs no database, no account and no recorded session. Files are downloaded once to `logs/archive` and checked against their checksum.
+
+- The archive has quotes for USD-M futures only, from 2023-05-16 to 2024-03-30. The Spot archive has trades but no quotes.
+- `--set` and `--paper` change one value of the strategy or of the paper engine, for example `--set fees.min_total_bps=2`. `--base-url` selects a mirror of the archive.
+- **The strategy is not profitable on this data.** On 48 held-out hours the default settings lost 93 USD, 95% interval [-180, -2]. See `docs/research/archive_backtest_2026-12.md`.
 
 ## Repository Layout
 See `configs/` and `src/` sub-packages for module-level documentation. Each package is kept small and testable, and the tests under `src/tests/` illustrate expected behaviour.

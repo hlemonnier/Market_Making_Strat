@@ -41,10 +41,10 @@ class SizingController(Protocol):
 
 class SkewParameters(Protocol):
     use_ofi: bool
-    beta_ofi: float
+    beta_ofi_bps: float
     use_imbalance: bool
-    beta_imb: float
-    max_shift_ticks: int
+    beta_imb_bps: float
+    max_shift_bps: float
 
 
 class QuoteLimits(Protocol):

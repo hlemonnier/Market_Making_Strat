@@ -7,15 +7,20 @@ import json
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from statistics import pstdev
+from statistics import fmean, stdev
 from typing import Any, Iterable, Mapping, Sequence
 
-from analytics.report import render_html_report
+from analytics.report import AverageCostPosition, render_html_report
 from core.types import OrderSide
 
 LOGGER = logging.getLogger(__name__)
+
+# sharpe_like samples equity every minute: long against the life of a quote (seconds), and an
+# hour still gives 60 changes. With fewer than 10 the ratio is mostly noise.
+SHARPE_STEP = timedelta(seconds=60)
+SHARPE_MIN_CHANGES = 10
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -43,12 +48,6 @@ def _safe_mean(values: Iterable[float]) -> float | None:
     if not seq:
         return None
     return sum(seq) / len(seq)
-
-
-def _safe_stdev(values: Sequence[float]) -> float | None:
-    if len(values) < 2:
-        return 0.0 if values else None
-    return pstdev(values)
 
 
 def _percentile(values: Sequence[float], pct: float) -> float | None:
@@ -84,19 +83,101 @@ def _vwap(fills: Iterable[Mapping[str, Any]]) -> float | None:
     return notional / total_qty
 
 
-def _realized_vol(mids: Sequence[float]) -> float | None:
-    if len(mids) < 2:
+def _realized_vol(mids: Sequence[tuple[datetime, float]]) -> float | None:
+    """Return the volatility of the mid per square root of a second.
+
+    The mid is read every second from the first quote to the last, so the number of quotes
+    per second does not matter. ``mid_sigma_ewma`` has the same unit.
+    """
+
+    if not mids:
         return None
-    returns: list[float] = []
-    prev = mids[0]
-    for curr in mids[1:]:
-        if prev > 0:
-            returns.append((curr - prev) / prev)
-        prev = curr
-    if not returns:
+    start = mids[0][0]
+    seconds = math.floor((mids[-1][0] - start).total_seconds())
+    if seconds < 1:
         return None
-    variance = sum(r * r for r in returns) / len(returns)
-    return math.sqrt(variance)
+    # A quote is read at the next full second, unless a later one comes first. Seconds without
+    # a new quote have a return of 0.
+    sampled: dict[int, float] = {}
+    for ts, mid in mids:
+        sampled[math.ceil((ts - start).total_seconds())] = mid
+    values = [mid for second, mid in sampled.items() if second <= seconds]
+    squares = sum(math.log(after / before) ** 2 for before, after in zip(values, values[1:]))
+    return math.sqrt(squares / seconds)
+
+
+def _order_flow_imbalance(
+    before: tuple[float, float, float, float], after: tuple[float, float, float, float]
+) -> float:
+    """Return the net quantity that one update added in favour of buyers.
+
+    Quotes are ``(bid, bid_sz, ask, ask_sz)``. This is the best-level definition of Cont,
+    Kukanov and Stoikov, as in the FeatureExtractor of the strategy.
+    """
+
+    bid, bid_sz, ask, ask_sz = before
+    new_bid, new_bid_sz, new_ask, new_ask_sz = after
+    flow = 0.0
+    if new_bid >= bid:
+        flow += new_bid_sz
+    if new_bid <= bid:
+        flow -= bid_sz
+    if new_ask <= ask:
+        flow -= new_ask_sz
+    if new_ask >= ask:
+        flow += ask_sz
+    return flow
+
+
+def _mids(bbo_rows: Iterable[Mapping[str, Any]]) -> list[tuple[datetime, float]]:
+    """Return the time and mid of every two-sided quote."""
+
+    mids: list[tuple[datetime, float]] = []
+    for row in bbo_rows:
+        bid = _to_float(row.get("bid"))
+        ask = _to_float(row.get("ask"))
+        if bid > 0 and ask > 0:
+            mids.append((row["ts"], (bid + ask) / 2.0))
+    return mids
+
+
+def _sharpe_like(equity: Sequence[float]) -> float | None:
+    """Return the mean change of equity divided by its standard deviation.
+
+    ``equity`` is sampled every ``SHARPE_STEP``. The ratio is per step: it is not annualised,
+    and it only compares with ratios that use the same step.
+    """
+
+    changes = [after - before for before, after in zip(equity, equity[1:])]
+    if len(changes) < SHARPE_MIN_CHANGES:
+        return None
+    mean, deviation = fmean(changes), stdev(changes)
+    # Rounding leaves a tiny deviation when every change is the same.
+    if deviation <= 1e-9 * abs(mean):
+        return None
+    return mean / deviation
+
+
+def _time_weighted(
+    path: Sequence[tuple[datetime, float]], start: datetime, end: datetime
+) -> tuple[float | None, float | None]:
+    """Return the mean and standard deviation over time of a value that starts at 0.
+
+    ``path`` holds the time and result of each change, in order.
+    """
+
+    total = (end - start).total_seconds()
+    if total <= 0:
+        return None, None
+    spans: list[tuple[float, float]] = []
+    since, value = start, 0.0
+    for ts, following in [*path, (end, 0.0)]:
+        until = min(max(ts, since), end)
+        spans.append((value, (until - since).total_seconds() / total))
+        since, value = until, following
+    mean = sum(value * weight for value, weight in spans)
+    variance = sum((value - mean) ** 2 * weight for value, weight in spans)
+    return mean, math.sqrt(variance)
 
 
 def _last_bbo(bbo_rows: Sequence[Mapping[str, Any]]) -> tuple[float | None, float | None]:
@@ -231,8 +312,8 @@ class KPIAggregator:
         try:
             render_html_report(
                 summary=summary,
+                orders=orders,
                 fills=fills,
-                exposures=exposures,
                 output_path=output_dir / "report.html",
             )
         except Exception:  # pragma: no cover - the JSON summary is already written
@@ -285,13 +366,12 @@ class KPIAggregator:
         l2_stats: Mapping[str, Any],
     ) -> dict[str, Any]:
         spreads: list[float] = []
-        mids: list[float] = []
+        mids: list[tuple[datetime, float]] = []
         bid_sizes: list[float] = []
         ask_sizes: list[float] = []
         ofi_values: list[float] = []
         imbalance_values: list[float] = []
-        prev_bid_sz: float | None = None
-        prev_ask_sz: float | None = None
+        previous: tuple[float, float, float, float] | None = None
         crossed = 0
         quote_cfg = (
             self.config.get("quote", {}) if isinstance(self.config.get("quote"), Mapping) else {}
@@ -317,15 +397,15 @@ class KPIAggregator:
             if bid >= ask:
                 crossed += 1
             spreads.append((ask - bid) / base_tick_size)
-            mids.append((ask + bid) / 2.0)
+            mids.append((row["ts"], (ask + bid) / 2.0))
             bid_sizes.append(_to_float(row.get("bid_sz")))
             ask_sizes.append(_to_float(row.get("ask_sz")))
             bid_sz = bid_sizes[-1]
             ask_sz = ask_sizes[-1]
-            if prev_bid_sz is not None and prev_ask_sz is not None:
-                ofi_values.append((bid_sz - prev_bid_sz) - (ask_sz - prev_ask_sz))
-            prev_bid_sz = bid_sz
-            prev_ask_sz = ask_sz
+            best = (bid, bid_sz, ask, ask_sz)
+            if previous is not None:
+                ofi_values.append(_order_flow_imbalance(previous, best))
+            previous = best
             depth_total = bid_sz + ask_sz
             if depth_total > 0:
                 imbalance_values.append(bid_sz / depth_total)
@@ -396,7 +476,7 @@ class KPIAggregator:
         )
         replaces_saved = self.runtime_stats.get("replaces_saved")
         maker_share_window = self.runtime_stats.get("maker_share_pct_5m")
-        toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_mean")
+        toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_session_mean")
 
         strategy = {
             "exposures_count": len(exposures),
@@ -430,42 +510,54 @@ class KPIAggregator:
         fills: Sequence[Mapping[str, Any]],
         bbo_rows: Sequence[Mapping[str, Any]],
     ) -> dict[str, Any]:
-        cash = 0.0
-        inventory = 0.0
+        position = AverageCostPosition()
         fees_total = 0.0
         maker_fees = 0.0
         taker_fees = 0.0
         equity_max = 0.0
         drawdown = 0.0
-        inventory_path: list[float] = []
+        inventory_path: list[tuple[datetime, float]] = []
 
-        fills_sorted = sorted(fills, key=lambda row: row["ts"])
-        for row in fills_sorted:
-            qty = _to_float(row.get("qty"))
-            price = _to_float(row.get("px"))
-            fee = _to_float(row.get("fee"))
-            side_name = row.get("side")
-            liquidity = (row.get("liquidity") or "").upper()
+        # Equity is marked at the last mid, so it ends at pnl_net_mid. Quotes come before the
+        # fills of the same instant. Fills older than the first quote are marked at their price.
+        timeline: list[tuple[datetime, float, Mapping[str, Any] | None]] = [
+            (ts, mid, None) for ts, mid in _mids(bbo_rows)
+        ]
+        timeline += [(row["ts"], _to_float(row.get("px")), row) for row in fills]
+        timeline.sort(key=lambda entry: entry[0])
 
-            if side_name and side_name.upper() == OrderSide.BUY.name:
-                cash -= price * qty
-                inventory += qty
+        quoted_mid: float | None = None
+        equity = 0.0
+        equity_samples = [equity]
+        next_sample = self._market_start + SHARPE_STEP
+        for ts, price, row in timeline:
+            while next_sample < ts and next_sample <= self._market_end:
+                equity_samples.append(equity)
+                next_sample += SHARPE_STEP
+            if row is None:
+                quoted_mid = price
             else:
-                cash += price * qty
-                inventory -= qty
-
-            cash -= fee
-            fees_total += fee
-            if liquidity == "MAKER":
-                maker_fees += fee
-            elif liquidity:
-                taker_fees += fee
-
-            last_price = price if price > 0 else 0.0
-            equity = cash + inventory * last_price
+                fee = _to_float(row.get("fee"))
+                position.apply(
+                    buy=(row.get("side") or "").upper() == OrderSide.BUY.name,
+                    qty=_to_float(row.get("qty")),
+                    price=price,
+                    fee=fee,
+                )
+                inventory_path.append((ts, position.inventory))
+                fees_total += fee
+                liquidity = (row.get("liquidity") or "").upper()
+                if liquidity == "MAKER":
+                    maker_fees += fee
+                elif liquidity:
+                    taker_fees += fee
+            mark = price if quoted_mid is None else quoted_mid
+            equity = position.cash + position.inventory * mark
             equity_max = max(equity_max, equity)
             drawdown = min(drawdown, equity - equity_max)
-            inventory_path.append(inventory)
+        while next_sample <= self._market_end:
+            equity_samples.append(equity)
+            next_sample += SHARPE_STEP
 
         bid, ask = _last_bbo(bbo_rows)
         mid_price = None
@@ -479,29 +571,30 @@ class KPIAggregator:
         bid_mark = bid if bid is not None else mid_price
         ask_mark = ask if ask is not None else mid_price
 
-        pnl_realized = cash
-        pnl_unrealized_mid = inventory * mid_price if mid_price is not None else 0.0
-        pnl_unrealized_bidask = 0.0
+        inventory = position.inventory
+        value_mid = inventory * mid_price if mid_price is not None else 0.0
+        value_bidask = 0.0
         if inventory >= 0 and bid_mark is not None:
-            pnl_unrealized_bidask = inventory * bid_mark
+            value_bidask = inventory * bid_mark
         elif inventory < 0 and ask_mark is not None:
-            pnl_unrealized_bidask = inventory * ask_mark
+            value_bidask = inventory * ask_mark
 
-        pnl_net_mid = pnl_realized + pnl_unrealized_mid
-        pnl_net_bidask = pnl_realized + pnl_unrealized_bidask
+        # Net and realised PnL both include fees_total, so unrealised PnL holds none.
+        pnl_net_mid = position.cash + value_mid
+        pnl_net_bidask = position.cash + value_bidask
+        pnl_realized = position.realized
 
-        inventory_mean = _safe_mean(inventory_path)
-        inventory_stdev = _safe_stdev(inventory_path)
-        inventory_max_abs = max((abs(value) for value in inventory_path), default=0.0)
-        breaches = sum(1 for value in inventory_path if abs(value) > self.qmax)
-
-        sharpe_like = pnl_net_mid / math.sqrt(self._duration_s) if self._duration_s > 0 else None
+        inventory_mean, inventory_stdev = _time_weighted(
+            inventory_path, self._market_start, self._market_end
+        )
+        inventory_max_abs = max((abs(value) for _, value in inventory_path), default=0.0)
+        breaches = sum(1 for _, value in inventory_path if abs(value) > self.qmax)
 
         return {
             "pnl_realized": pnl_realized,
-            "pnl_unrealized_mid": pnl_unrealized_mid,
-            "pnl_unrealized_bidask": pnl_unrealized_bidask,
-            "pnl_unrealized_marked": pnl_unrealized_mid,
+            "pnl_unrealized_mid": pnl_net_mid - pnl_realized,
+            "pnl_unrealized_bidask": pnl_net_bidask - pnl_realized,
+            "pnl_unrealized_marked": pnl_net_mid - pnl_realized,
             "fees_total": fees_total,
             "fees_maker": maker_fees,
             "fees_taker": taker_fees,
@@ -509,7 +602,7 @@ class KPIAggregator:
             "pnl_net_bidask": pnl_net_bidask,
             "pnl_net": pnl_net_mid,
             "drawdown_max": drawdown,
-            "sharpe_like": sharpe_like,
+            "sharpe_like": _sharpe_like(equity_samples),
             "inventory_mean": inventory_mean,
             "inventory_stdev": inventory_stdev,
             "inventory_max_abs": inventory_max_abs,
@@ -518,21 +611,14 @@ class KPIAggregator:
 
     def _latency_section(self, orders: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         place_latencies: list[float] = []
-        cancel_latencies: list[float] = []
+        # From the request to the answer. Orders do not store when their cancel was asked for.
+        cancel_latencies: list[float] = list(self.runtime_stats.get("cancel_latency_ms") or [])
         for order in orders:
             ts_submit = order.get("ts_submit")
             ts_ack = order.get("ts_ack")
-            ts_done = order.get("ts_done")
-            status = (order.get("status") or "").upper()
-
             place_ms = _ms_delta(ts_submit, ts_ack)
             if place_ms is not None:
                 place_latencies.append(place_ms)
-
-            if status == "CANCELED":
-                cancel_ms = _ms_delta(ts_ack, ts_done)
-                if cancel_ms is not None:
-                    cancel_latencies.append(cancel_ms)
 
         hazard_stats = self.runtime_stats.get("hazard", {}) or {}
         hazard_mode = hazard_stats.get("mode") or self.hazard_mode

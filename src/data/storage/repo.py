@@ -311,13 +311,17 @@ class MarketDataRepository:
         stmt = insert(m.mm_params).values(record)
         await self._execute(stmt)
 
-    async def latest_mm_params(self, symbol: str) -> Mapping[str, Any] | None:
+    async def latest_mm_params(
+        self, symbol: str, *, before: datetime | None = None
+    ) -> Mapping[str, Any] | None:
         stmt = (
             select(m.mm_params)
             .where(m.mm_params.c.symbol == _symbol_upper(symbol))
             .order_by(m.mm_params.c.ts.desc())
             .limit(1)
         )
+        if before is not None:
+            stmt = stmt.where(m.mm_params.c.ts <= before)
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
             row = result.first()
