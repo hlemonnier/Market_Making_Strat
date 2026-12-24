@@ -73,7 +73,10 @@ def main(
     base_url: str = typer.Option(ARCHIVE_URL, help="Address of the archive."),
 ) -> None:
     logging.basicConfig(level=logging.WARNING)
-    get_app_config().db_enabled = False  # The archive replaces the database.
+    app_config = get_app_config()
+    app_config.db_enabled = False  # The archive replaces the database.
+    if app_config.global_seed is None:
+        app_config.global_seed = 0  # Latency has a random part, and two runs must agree.
     begin = day_bounds(day.date())[0] + timedelta(hours=start)
     end = begin + timedelta(hours=hours)
     files = {
@@ -101,7 +104,8 @@ def main(
     )
     summary = result.summary()
     summary["pnl_net_interval"] = block_interval(summary["pnl_blocks"])
-    typer.echo(json.dumps({"start": begin.isoformat(), "set": set_, **summary}, indent=2))
+    header = {"start": begin.isoformat(), "seed": app_config.global_seed, "set": set_}
+    typer.echo(json.dumps({**header, **summary}, indent=2))
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@ Failure modes covered:
 - trades keep the wrong aggressor, or files out of order move the clock back
 - a damaged download is used
 - markouts, PnL or time in the market differ from hand-computed values
-- a backtest needs a database, or two runs differ
+- a backtest needs a database, or two runs differ without a seed in the environment
+- an empty window fails with an unrelated error
 """
 
 from __future__ import annotations
@@ -141,7 +142,7 @@ def test_block_interval_contains_the_total_of_equal_blocks() -> None:
 
 
 def test_backtest_runs_offline_and_repeats(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("GLOBAL_SEED", "7")
+    monkeypatch.delenv("GLOBAL_SEED", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
     get_app_config.cache_clear()
     quotes, trades = [], []
@@ -159,11 +160,14 @@ def test_backtest_runs_offline_and_repeats(monkeypatch, tmp_path: Path) -> None:
         narrow = CliRunner().invoke(
             backtest_archive.app, [*args, "--set", "quote.size_base=0", "--set", "risk.qmax=0"]
         )
+        empty = CliRunner().invoke(backtest_archive.app, [*args, "--start", "5"])
     finally:
         get_app_config.cache_clear()
+    assert "no quotes" in str(empty.exception)
     assert first.exit_code == 0, first.output
     assert first.output == second.output
     summary = json.loads(first.output)
+    assert summary["seed"] == 0
     assert summary["fills"] > 0
     assert summary["maker_share"] == 1.0
     assert json.loads(narrow.output)["fills"] == 0

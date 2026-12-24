@@ -93,6 +93,8 @@ async def run_backtest(
     quotes: pl.DataFrame,
     trades: pl.DataFrame,
 ) -> Backtest:
+    if quotes.is_empty():
+        raise ValueError("The archive has no quotes in this window")
     controller_module = importlib.import_module("strategy.as.controller")
     bus: EventBus[Any] = EventBus()
     clock = ReplayClock()

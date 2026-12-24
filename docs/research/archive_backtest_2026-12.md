@@ -15,6 +15,8 @@ less. On 48 held-out hours the new default lost 93 USD, against 1,221 USD before
 - L1 engine with `queue_model: trades`: an order fills when recorded trades reach its place in the queue, or
   when the market trades through its price. Latency is 12 ms, the maker fee 0.2 bps.
 - Each hour starts without a position. PnL is marked at mid. Intervals are 95% bootstraps over 10-minute blocks.
+- Latency has a random part. The development table uses seed 0, the default of the script; seeds 1 and 2 move
+  each PnL by about 3 USD at most. The held-out days ran without a fixed seed.
 - A markout is the move of the mid after a fill, in bps of the price, minus the fee. Averages weight by notional.
 
 Reproduce an hour with:
@@ -24,14 +26,14 @@ Reproduce an hour with:
 
 | Strategy | Fills | Net PnL (USD) | Net PnL per notional (bps) | Markout 1 s (bps) |
 |---|---|---|---|---|
-| Before | 5,845 | -127.5 [-178.5, -79.4] | -1.65 | -1.25 |
-| Corrected, same spread of 0.45 bps | 4,950 | -98.9 [-123.3, -76.5] | -1.33 | -1.19 |
-| Corrected, spread of 4 bps (new default) | 297 | +41.7 [-5.4, 102.4] | +8.65 | -1.06 |
+| Before | 5,703 | -126.6 [-178.6, -79.5] | -1.68 | -1.23 |
+| Corrected, same spread of 0.45 bps | 4,839 | -95.7 [-119.1, -73.6] | -1.32 | -1.20 |
+| Corrected, spread of 4 bps (new default) | 291 | +34.0 [-8.3, 84.4] | +7.24 | -1.04 |
 
 - **A fill costs about 1.1 bps after one second at every spread tested**, from 0.45 to 5 bps. The market fills a
   quote when it moves through it, and the average overshoot does not depend on the distance. A wider spread
   therefore loses less mainly because it trades less.
-- The gain of the 4 bps spread comes from one hour, the crash of 2024-03-05. It is not evidence of an edge.
+- The gain of the 4 bps spread comes from one hour, the crash of 2024-03-05 (+32 USD). It is not evidence of an edge.
 - The signals predict the mid, but the fills that hurt happen in jumps. In a simple fill model they recover
   0.15 bps per fill at most.
 
