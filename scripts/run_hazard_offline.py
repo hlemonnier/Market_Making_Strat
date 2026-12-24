@@ -139,25 +139,25 @@ def main(
     persistence = HazardPersistence(repo.engine)
 
     async def _async_main() -> None:
-        await run_pipeline(
-            settings=settings,
-            repo=repo,
-            persistence=persistence,
-            symbol=symbol,
-            start=start_ts,
-            end=end_ts,
-            dt_ms=int(sampling),
-            deltas=deltas_tuple,
-            size_profiles=dict(size_profiles),
-            mode=mode.lower(),
-            notes=notes,
-        )
+        try:
+            await run_pipeline(
+                settings=settings,
+                repo=repo,
+                persistence=persistence,
+                symbol=symbol,
+                start=start_ts,
+                end=end_ts,
+                dt_ms=int(sampling),
+                deltas=deltas_tuple,
+                size_profiles=dict(size_profiles),
+                mode=mode.lower(),
+                notes=notes,
+            )
+        finally:
+            # Connections belong to this event loop and must be closed in it.
+            await repo.engine.dispose()
 
-    try:
-        asyncio.run(_async_main())
-    finally:
-        if repo.engine:
-            asyncio.run(repo.engine.dispose())  # type: ignore[arg-type]
+    asyncio.run(_async_main())
 
 
 if __name__ == "__main__":
