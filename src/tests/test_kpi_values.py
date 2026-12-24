@@ -6,11 +6,14 @@ Failure modes covered:
 - a loss on an open position is missing from the drawdown until the next fill
 - the mean inventory depends on the number of fills instead of the time it was held
 - two sessions with the same PnL get the same sharpe_like, whatever they risked
+- order flow ignores price moves, so steady buying averages out to nothing
+- the realised volatility falls when the venue sends more quotes per second
 """
 
 from __future__ import annotations
 
 import importlib
+import math
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -170,3 +173,33 @@ def test_sharpe_like_compares_pnl_with_its_swings(
     pnl = pnl_of([fill(0, "BUY", 1, 100)], quotes, seconds=60 * len(changes))
     assert pnl["pnl_net_mid"] == pytest.approx(sum(changes))
     assert pnl["sharpe_like"] == (None if expected is None else pytest.approx(expected))
+
+
+@pytest.mark.parametrize(
+    ("after", "flow"),
+    [
+        # The quote before is 5 at 100 and 7 at 102.
+        pytest.param((101, 2, 102, 4), 2 + 3, id="higher bid, smaller ask"),
+        pytest.param((100, 6, 103, 9), 1 + 7, id="larger bid, higher ask"),
+        pytest.param((99, 2, 101, 9), -5 - 9, id="lower bid, lower ask"),
+    ],
+)
+def test_ofi_counts_the_quantity_behind_each_price_move(
+    after: tuple[float, float, float, float], flow: float
+) -> None:
+    bid, bid_sz, ask, ask_sz = after
+    rows = [
+        quote(0, 100, 102, bid_sz=5, ask_sz=7),
+        quote(1, bid, ask, bid_sz=bid_sz, ask_sz=ask_sz),
+    ]
+    assert aggregator(60)._market_section(rows, {})["ofi_mean"] == flow
+
+
+@pytest.mark.parametrize("per_second", [1, 10])
+def test_realized_volatility_does_not_depend_on_the_quote_rate(per_second: int) -> None:
+    # The mid moves by 1% every other second: 4 squared log returns over 8 s.
+    count = 8 * per_second
+    mids = [101 if i // per_second % 4 in (1, 2) else 100 for i in range(count + 1)]
+    rows = [quote(i / per_second, mid - 1, mid + 1) for i, mid in enumerate(mids)]
+    market = aggregator(60)._market_section(rows, {})
+    assert market["mid_sigma_realized"] == pytest.approx(math.log(1.01) * (4 / 8) ** 0.5)

@@ -83,19 +83,50 @@ def _vwap(fills: Iterable[Mapping[str, Any]]) -> float | None:
     return notional / total_qty
 
 
-def _realized_vol(mids: Sequence[float]) -> float | None:
-    if len(mids) < 2:
+def _realized_vol(mids: Sequence[tuple[datetime, float]]) -> float | None:
+    """Return the volatility of the mid per square root of a second.
+
+    The mid is read every second from the first quote to the last, so the number of quotes
+    per second does not matter. ``mid_sigma_ewma`` has the same unit.
+    """
+
+    if not mids:
         return None
-    returns: list[float] = []
-    prev = mids[0]
-    for curr in mids[1:]:
-        if prev > 0:
-            returns.append((curr - prev) / prev)
-        prev = curr
-    if not returns:
+    start = mids[0][0]
+    seconds = math.floor((mids[-1][0] - start).total_seconds())
+    if seconds < 1:
         return None
-    variance = sum(r * r for r in returns) / len(returns)
-    return math.sqrt(variance)
+    # A quote is read at the next full second, unless a later one comes first. Seconds without
+    # a new quote have a return of 0.
+    sampled: dict[int, float] = {}
+    for ts, mid in mids:
+        sampled[math.ceil((ts - start).total_seconds())] = mid
+    values = [mid for second, mid in sampled.items() if second <= seconds]
+    squares = sum(math.log(after / before) ** 2 for before, after in zip(values, values[1:]))
+    return math.sqrt(squares / seconds)
+
+
+def _order_flow_imbalance(
+    before: tuple[float, float, float, float], after: tuple[float, float, float, float]
+) -> float:
+    """Return the net quantity that one update added in favour of buyers.
+
+    Quotes are ``(bid, bid_sz, ask, ask_sz)``. This is the best-level definition of Cont,
+    Kukanov and Stoikov, as in the FeatureExtractor of the strategy.
+    """
+
+    bid, bid_sz, ask, ask_sz = before
+    new_bid, new_bid_sz, new_ask, new_ask_sz = after
+    flow = 0.0
+    if new_bid >= bid:
+        flow += new_bid_sz
+    if new_bid <= bid:
+        flow -= bid_sz
+    if new_ask <= ask:
+        flow -= new_ask_sz
+    if new_ask >= ask:
+        flow += ask_sz
+    return flow
 
 
 def _mids(bbo_rows: Iterable[Mapping[str, Any]]) -> list[tuple[datetime, float]]:
@@ -335,13 +366,12 @@ class KPIAggregator:
         l2_stats: Mapping[str, Any],
     ) -> dict[str, Any]:
         spreads: list[float] = []
-        mids: list[float] = []
+        mids: list[tuple[datetime, float]] = []
         bid_sizes: list[float] = []
         ask_sizes: list[float] = []
         ofi_values: list[float] = []
         imbalance_values: list[float] = []
-        prev_bid_sz: float | None = None
-        prev_ask_sz: float | None = None
+        previous: tuple[float, float, float, float] | None = None
         crossed = 0
         quote_cfg = (
             self.config.get("quote", {}) if isinstance(self.config.get("quote"), Mapping) else {}
@@ -367,15 +397,15 @@ class KPIAggregator:
             if bid >= ask:
                 crossed += 1
             spreads.append((ask - bid) / base_tick_size)
-            mids.append((ask + bid) / 2.0)
+            mids.append((row["ts"], (ask + bid) / 2.0))
             bid_sizes.append(_to_float(row.get("bid_sz")))
             ask_sizes.append(_to_float(row.get("ask_sz")))
             bid_sz = bid_sizes[-1]
             ask_sz = ask_sizes[-1]
-            if prev_bid_sz is not None and prev_ask_sz is not None:
-                ofi_values.append((bid_sz - prev_bid_sz) - (ask_sz - prev_ask_sz))
-            prev_bid_sz = bid_sz
-            prev_ask_sz = ask_sz
+            best = (bid, bid_sz, ask, ask_sz)
+            if previous is not None:
+                ofi_values.append(_order_flow_imbalance(previous, best))
+            previous = best
             depth_total = bid_sz + ask_sz
             if depth_total > 0:
                 imbalance_values.append(bid_sz / depth_total)
