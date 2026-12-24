@@ -3,6 +3,9 @@
 Failure modes covered:
 - realised PnL is the cash balance, so an open buy looks like a loss of its full price
 - the CLI shows the bid/ask figure when the unrealised PnL at mid is exactly zero
+- a loss on an open position is missing from the drawdown until the next fill
+- the mean inventory depends on the number of fills instead of the time it was held
+- two sessions with the same PnL get the same sharpe_like, whatever they risked
 """
 
 from __future__ import annotations
@@ -108,3 +111,62 @@ def test_cli_shows_a_zero_unrealized_pnl(capsys: pytest.CaptureFixture[str]) -> 
     mm_cli = importlib.import_module("scripts.mm_cli")
     mm_cli._render_kpi_summary({"pnl": pnl_of([fill(0, "BUY", 1, 110)], [quote(10, 109, 111)])})
     assert "realized=+0.00  unrealized=+0.00" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("fills", "mids", "drawdown"),
+    [
+        pytest.param(
+            # The gain falls from 20 to 5 while the position is open, then reaches 30.
+            [(0, "BUY", 1, 100), (50, "SELL", 1, 130)],
+            [(0, 100), (10, 120), (20, 105), (40, 130)],
+            -15,
+            id="open position",
+        ),
+        pytest.param(
+            # The market falls through a bid at 98. The old mid would show a gain of 2.
+            [(10, "BUY", 1, 98)],
+            [(0, 100), (10, 95)],
+            -3,
+            id="fill at the instant of a quote",
+        ),
+    ],
+)
+def test_drawdown_follows_the_quotes(
+    fills: list[tuple[float, str, float, float]],
+    mids: list[tuple[float, float]],
+    drawdown: float,
+) -> None:
+    quotes = [quote(ts, mid - 1, mid + 1) for ts, mid in mids]
+    assert pnl_of([fill(*row) for row in fills], quotes)["drawdown_max"] == drawdown
+
+
+def test_inventory_is_averaged_over_time() -> None:
+    # Long 2 for 900 s of 3600: the mean is 0.5 and the mean square 1.
+    pnl = pnl_of([fill(600, "BUY", 2, 100), fill(1500, "SELL", 2, 100)], [quote(0, 99, 101)])
+    assert pnl["inventory_mean"] == pytest.approx(0.5)
+    assert pnl["inventory_stdev"] == pytest.approx(0.75**0.5)
+    assert pnl["inventory_max_abs"] == 2
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # Mean 2, sample variance 10/9 of the squared distance to it (1, then 11 squared).
+        pytest.param([3, 1] * 5, 2 / (10 / 9) ** 0.5, id="calm"),
+        pytest.param([13, -9] * 5, 2 / 11 / (10 / 9) ** 0.5, id="same PnL, wider swings"),
+        pytest.param([3, 1] * 4, None, id="too short"),
+        pytest.param([0] * 10, None, id="no variance"),
+    ],
+)
+def test_sharpe_like_compares_pnl_with_its_swings(
+    changes: list[float], expected: float | None
+) -> None:
+    mid = 100.0
+    quotes = [quote(0, mid - 1, mid + 1)]
+    for minute, change in enumerate(changes):
+        mid += change
+        quotes.append(quote(60 * minute + 30, mid - 1, mid + 1))
+    pnl = pnl_of([fill(0, "BUY", 1, 100)], quotes, seconds=60 * len(changes))
+    assert pnl["pnl_net_mid"] == pytest.approx(sum(changes))
+    assert pnl["sharpe_like"] == (None if expected is None else pytest.approx(expected))

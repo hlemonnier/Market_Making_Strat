@@ -7,15 +7,20 @@ import json
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from statistics import pstdev
+from statistics import fmean, stdev
 from typing import Any, Iterable, Mapping, Sequence
 
 from analytics.report import AverageCostPosition, render_html_report
 from core.types import OrderSide
 
 LOGGER = logging.getLogger(__name__)
+
+# sharpe_like samples equity every minute: long against the life of a quote (seconds), and an
+# hour still gives 60 changes. With fewer than 10 the ratio is mostly noise.
+SHARPE_STEP = timedelta(seconds=60)
+SHARPE_MIN_CHANGES = 10
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -43,12 +48,6 @@ def _safe_mean(values: Iterable[float]) -> float | None:
     if not seq:
         return None
     return sum(seq) / len(seq)
-
-
-def _safe_stdev(values: Sequence[float]) -> float | None:
-    if len(values) < 2:
-        return 0.0 if values else None
-    return pstdev(values)
 
 
 def _percentile(values: Sequence[float], pct: float) -> float | None:
@@ -97,6 +96,57 @@ def _realized_vol(mids: Sequence[float]) -> float | None:
         return None
     variance = sum(r * r for r in returns) / len(returns)
     return math.sqrt(variance)
+
+
+def _mids(bbo_rows: Iterable[Mapping[str, Any]]) -> list[tuple[datetime, float]]:
+    """Return the time and mid of every two-sided quote."""
+
+    mids: list[tuple[datetime, float]] = []
+    for row in bbo_rows:
+        bid = _to_float(row.get("bid"))
+        ask = _to_float(row.get("ask"))
+        if bid > 0 and ask > 0:
+            mids.append((row["ts"], (bid + ask) / 2.0))
+    return mids
+
+
+def _sharpe_like(equity: Sequence[float]) -> float | None:
+    """Return the mean change of equity divided by its standard deviation.
+
+    ``equity`` is sampled every ``SHARPE_STEP``. The ratio is per step: it is not annualised,
+    and it only compares with ratios that use the same step.
+    """
+
+    changes = [after - before for before, after in zip(equity, equity[1:])]
+    if len(changes) < SHARPE_MIN_CHANGES:
+        return None
+    mean, deviation = fmean(changes), stdev(changes)
+    # Rounding leaves a tiny deviation when every change is the same.
+    if deviation <= 1e-9 * abs(mean):
+        return None
+    return mean / deviation
+
+
+def _time_weighted(
+    path: Sequence[tuple[datetime, float]], start: datetime, end: datetime
+) -> tuple[float | None, float | None]:
+    """Return the mean and standard deviation over time of a value that starts at 0.
+
+    ``path`` holds the time and result of each change, in order.
+    """
+
+    total = (end - start).total_seconds()
+    if total <= 0:
+        return None, None
+    spans: list[tuple[float, float]] = []
+    since, value = start, 0.0
+    for ts, following in [*path, (end, 0.0)]:
+        until = min(max(ts, since), end)
+        spans.append((value, (until - since).total_seconds() / total))
+        since, value = until, following
+    mean = sum(value * weight for value, weight in spans)
+    variance = sum((value - mean) ** 2 * weight for value, weight in spans)
+    return mean, math.sqrt(variance)
 
 
 def _last_bbo(bbo_rows: Sequence[Mapping[str, Any]]) -> tuple[float | None, float | None]:
@@ -436,28 +486,48 @@ class KPIAggregator:
         taker_fees = 0.0
         equity_max = 0.0
         drawdown = 0.0
-        inventory_path: list[float] = []
+        inventory_path: list[tuple[datetime, float]] = []
 
-        fills_sorted = sorted(fills, key=lambda row: row["ts"])
-        for row in fills_sorted:
-            qty = _to_float(row.get("qty"))
-            price = _to_float(row.get("px"))
-            fee = _to_float(row.get("fee"))
-            buy = (row.get("side") or "").upper() == OrderSide.BUY.name
-            liquidity = (row.get("liquidity") or "").upper()
+        # Equity is marked at the last mid, so it ends at pnl_net_mid. Quotes come before the
+        # fills of the same instant. Fills older than the first quote are marked at their price.
+        timeline: list[tuple[datetime, float, Mapping[str, Any] | None]] = [
+            (ts, mid, None) for ts, mid in _mids(bbo_rows)
+        ]
+        timeline += [(row["ts"], _to_float(row.get("px")), row) for row in fills]
+        timeline.sort(key=lambda entry: entry[0])
 
-            position.apply(buy=buy, qty=qty, price=price, fee=fee)
-            fees_total += fee
-            if liquidity == "MAKER":
-                maker_fees += fee
-            elif liquidity:
-                taker_fees += fee
-
-            last_price = price if price > 0 else 0.0
-            equity = position.cash + position.inventory * last_price
+        quoted_mid: float | None = None
+        equity = 0.0
+        equity_samples = [equity]
+        next_sample = self._market_start + SHARPE_STEP
+        for ts, price, row in timeline:
+            while next_sample < ts and next_sample <= self._market_end:
+                equity_samples.append(equity)
+                next_sample += SHARPE_STEP
+            if row is None:
+                quoted_mid = price
+            else:
+                fee = _to_float(row.get("fee"))
+                position.apply(
+                    buy=(row.get("side") or "").upper() == OrderSide.BUY.name,
+                    qty=_to_float(row.get("qty")),
+                    price=price,
+                    fee=fee,
+                )
+                inventory_path.append((ts, position.inventory))
+                fees_total += fee
+                liquidity = (row.get("liquidity") or "").upper()
+                if liquidity == "MAKER":
+                    maker_fees += fee
+                elif liquidity:
+                    taker_fees += fee
+            mark = price if quoted_mid is None else quoted_mid
+            equity = position.cash + position.inventory * mark
             equity_max = max(equity_max, equity)
             drawdown = min(drawdown, equity - equity_max)
-            inventory_path.append(position.inventory)
+        while next_sample <= self._market_end:
+            equity_samples.append(equity)
+            next_sample += SHARPE_STEP
 
         bid, ask = _last_bbo(bbo_rows)
         mid_price = None
@@ -484,12 +554,11 @@ class KPIAggregator:
         pnl_net_bidask = position.cash + value_bidask
         pnl_realized = position.realized
 
-        inventory_mean = _safe_mean(inventory_path)
-        inventory_stdev = _safe_stdev(inventory_path)
-        inventory_max_abs = max((abs(value) for value in inventory_path), default=0.0)
-        breaches = sum(1 for value in inventory_path if abs(value) > self.qmax)
-
-        sharpe_like = pnl_net_mid / math.sqrt(self._duration_s) if self._duration_s > 0 else None
+        inventory_mean, inventory_stdev = _time_weighted(
+            inventory_path, self._market_start, self._market_end
+        )
+        inventory_max_abs = max((abs(value) for _, value in inventory_path), default=0.0)
+        breaches = sum(1 for _, value in inventory_path if abs(value) > self.qmax)
 
         return {
             "pnl_realized": pnl_realized,
@@ -503,7 +572,7 @@ class KPIAggregator:
             "pnl_net_bidask": pnl_net_bidask,
             "pnl_net": pnl_net_mid,
             "drawdown_max": drawdown,
-            "sharpe_like": sharpe_like,
+            "sharpe_like": _sharpe_like(equity_samples),
             "inventory_mean": inventory_mean,
             "inventory_stdev": inventory_stdev,
             "inventory_max_abs": inventory_max_abs,
