@@ -5,12 +5,19 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
-from typing import Any, Mapping, Sequence
+from datetime import timedelta
+from typing import Any, Callable, Mapping, Sequence
+
+import numpy as np
+from numpy.typing import NDArray
 
 from calibration.dataset_builder import HazardDataset, HazardSample
 from core.types import OrderSide
 
 EPS = 1e-9
+RIDGE = 1e-3  # chosen in docs/research/hazard_calibration_2026-12.md
+
+Array = NDArray[np.float64]
 
 
 @dataclass(slots=True)
@@ -24,6 +31,12 @@ class HazardFitResult:
     rho_min: float
     rho_max: float
     metadata: dict[str, float]
+
+    @property
+    def validated(self) -> bool:
+        """Whether the fit beat the other models on data it had not seen."""
+
+        return bool(self.metadata.get("validated"))
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -50,7 +63,12 @@ class HazardFitResult:
 
 
 class HazardFitter:
-    """Fits GLM-style coefficients for the hazard model."""
+    """Fit depletion rates with generalised linear models.
+
+    The total rate has a Poisson likelihood with a log link, so steps without depletion count
+    as zeros instead of the logarithm of a tiny number. The aggressive share of depletion has
+    a logistic model, weighted by the quantity that left the queue.
+    """
 
     DEFAULT_FEATURES = (
         "bias",
@@ -76,23 +94,37 @@ class HazardFitter:
             raise ValueError("Dataset is empty; cannot fit hazard model")
 
         feature_names = self.DEFAULT_FEATURES
-        X_rows = [self._feature_vector(sample, feature_names) for sample in dataset.samples]
+        features = np.array([self._feature_vector(s, feature_names) for s in dataset.samples])
+        times = [sample.ts for sample in dataset.samples]
+        if max(times) - min(times) < timedelta(days=1):
+            # A daily cycle cannot be told apart from the level of a shorter window.
+            for name in ("tod_sin", "tod_cos"):
+                features[:, feature_names.index(name)] = 0.0
 
-        y_total = [
-            math.log(max(s.delta_qty_total / max(s.window_s, EPS), EPS)) for s in dataset.samples
-        ]
-        beta_total = self._least_squares(X_rows, y_total)
-
-        ratios = []
-        for sample in dataset.samples:
-            total = sample.delta_qty_total
-            aggressive = sample.delta_qty_aggr
-            if total <= EPS:
-                ratios.append(math.log(EPS / (1 - EPS)))
-            else:
-                p = min(1 - EPS, max(EPS, aggressive / total))
-                ratios.append(math.log(p / (1 - p)))
-        beta_ratio = self._least_squares(X_rows, ratios)
+        total = np.array([s.delta_qty_total / max(s.window_s, EPS) for s in dataset.samples])
+        aggressive = np.array([s.delta_qty_aggr / max(s.window_s, EPS) for s in dataset.samples])
+        active = total > EPS
+        if not active.any():
+            raise ValueError("No queue lost any quantity; cannot fit hazard model")
+        beta_total = _fit_glm(
+            features,
+            total,
+            np.ones(len(total)),
+            inverse_link=np.exp,
+            variance=lambda mean: mean,
+            start=math.log(total.mean()),
+        )
+        share = np.clip(aggressive[active] / total[active], 0.0, 1.0)
+        quantity = total[active] / total[active].mean()
+        average = min(max(float(np.average(share, weights=quantity)), 1e-6), 1.0 - 1e-6)
+        beta_ratio = _fit_glm(
+            features[active],
+            share,
+            quantity,
+            inverse_link=lambda eta: 1.0 / (1.0 + np.exp(-eta)),
+            variance=lambda mean: mean * (1.0 - mean),
+            start=math.log(average / (1.0 - average)),
+        )
 
         metadata = {
             "sample_count": float(len(dataset.samples)),
@@ -101,54 +133,13 @@ class HazardFitter:
 
         return HazardFitResult(
             feature_names=feature_names,
-            beta_total=tuple(beta_total),
-            beta_ratio=tuple(beta_ratio),
+            beta_total=tuple(beta_total.tolist()),
+            beta_ratio=tuple(beta_ratio.tolist()),
             dt_ms=dataset.dt_ms,
             rho_min=self.rho_min,
             rho_max=self.rho_max,
             metadata=metadata,
         )
-
-    def _least_squares(self, X: Sequence[Sequence[float]], y: Sequence[float]) -> list[float]:
-        rows = len(X)
-        cols = len(X[0]) if rows else 0
-        ata = [[0.0 for _ in range(cols)] for _ in range(cols)]
-        aty = [0.0 for _ in range(cols)]
-        for row, target in zip(X, y):
-            for i in range(cols):
-                ati = row[i]
-                aty[i] += ati * target
-                for j in range(cols):
-                    ata[i][j] += ati * row[j]
-        return self._solve_linear_system(ata, aty)
-
-    @staticmethod
-    def _solve_linear_system(
-        matrix: Sequence[Sequence[float]], vector: Sequence[float]
-    ) -> list[float]:
-        n = len(vector)
-        aug = [list(row) + [vector[i]] for i, row in enumerate(matrix)]
-        for i in range(n):
-            pivot = aug[i][i]
-            if abs(pivot) < EPS:
-                for k in range(i + 1, n):
-                    if abs(aug[k][i]) > abs(pivot):
-                        aug[i], aug[k] = aug[k], aug[i]
-                        pivot = aug[i][i]
-                        break
-            pivot = aug[i][i] if abs(aug[i][i]) > EPS else EPS
-            factor = pivot
-            for j in range(i, n + 1):
-                aug[i][j] /= factor
-            for k in range(n):
-                if k == i:
-                    continue
-                multiplier = aug[k][i]
-                if multiplier == 0:
-                    continue
-                for j in range(i, n + 1):
-                    aug[k][j] -= multiplier * aug[i][j]
-        return [aug[i][n] for i in range(n)]
 
     def _feature_vector(self, sample: HazardSample, feature_names: Sequence[str]) -> list[float]:
         vector: list[float] = []
@@ -180,6 +171,49 @@ class HazardFitter:
             else:  # pragma: no cover - safeguard for future features
                 vector.append(0.0)
         return vector
+
+
+def _fit_glm(
+    features: Array,
+    target: Array,
+    weights: Array,
+    *,
+    inverse_link: Callable[[Array], Array],
+    variance: Callable[[Array], Array],
+    start: float,
+    iterations: int = 100,
+) -> Array:
+    """Fit a GLM with a canonical link by penalised iteratively reweighted least squares.
+
+    The first column is the bias, which begins at ``start`` and is not penalised. The others are standardised first, and
+    a constant column gets a zero coefficient.
+    """
+
+    centre = features[:, 1:].mean(axis=0)
+    spread = features[:, 1:].std(axis=0)
+    varies = spread > EPS
+    scale = np.where(varies, spread, 1.0)
+    columns = np.where(varies, (features[:, 1:] - centre) / scale, 0.0)
+    design = np.column_stack([np.ones(len(features)), columns])
+
+    beta = np.zeros(design.shape[1])
+    beta[0] = start
+    penalty = RIDGE * weights.sum() * np.eye(len(beta))
+    penalty[0, 0] = 0.0
+    penalty += EPS * np.eye(len(beta))
+    for _ in range(iterations):
+        eta = np.clip(design @ beta, -30.0, 30.0)
+        mean = inverse_link(eta)
+        slope = np.maximum(variance(mean), EPS)
+        working = eta + (target - mean) / slope
+        weighted = design * (weights * slope)[:, None]
+        updated = np.linalg.solve(design.T @ weighted + penalty, weighted.T @ working)
+        converged = bool(np.abs(updated - beta).max() < 1e-8)
+        beta = updated
+        if converged:
+            break
+    coefficients = np.where(varies, beta[1:] / scale, 0.0)
+    return np.concatenate([[beta[0] - coefficients @ centre], coefficients])
 
 
 def serialize_fit(result: HazardFitResult) -> str:

@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from core.config import Settings
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
-from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository, record_market
+from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository, record_queue_market
 from tests.postgres.conftest import Database
 from tests.postgres.test_replay_from_storage import _store
 
@@ -30,12 +30,13 @@ def test_fit_then_evaluate_from_the_command_line(
     database: Database, caplog: pytest.LogCaptureFixture
 ) -> None:
     recording = MemoryRepository()
-    record_market(recording, seconds=20)
+    record_queue_market(recording, activity=(0.3, 0.15, 0.08, 0.04), seconds=240)
     _store(recording)
 
     def run(mode: str) -> str:
-        window = ["--from", T0.isoformat(), "--to", (T0 + timedelta(seconds=15)).isoformat()]
-        arguments = ["--symbol", SYMBOL, "--mode", mode, "--dt-ms", "500", *window]
+        window = ["--from", T0.isoformat(), "--to", (T0 + timedelta(seconds=235)).isoformat()]
+        arguments = ["--symbol", SYMBOL, "--mode", mode, "--dt-ms", "200", *window]
+        arguments += ["--size-set", "small"]
         result = CliRunner().invoke(run_hazard_offline.app, arguments)
         assert result.exit_code == 0, (result.output, result.exception)
         return result.output
@@ -48,10 +49,10 @@ def test_fit_then_evaluate_from_the_command_line(
         repo = MarketDataRepository(settings=Settings.load(VENUE, symbol=SYMBOL))
         try:
             fit = await HazardPersistence(repo.engine).latest_fit(SYMBOL)
-            assert fit is not None
+            assert fit is not None and fit.validated
             return fit.dt_ms
         finally:
             await repo.close()
 
-    assert asyncio.run(load()) == 500
+    assert asyncio.run(load()) == 200
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime
 from typing import Dict
 
 import typer
 
 from calibration.dataset_builder import HazardDatasetBuilder
-from calibration.hazard_eval import HazardEvaluator
+from calibration.hazard_eval import HazardEvaluator, compare_models
 from calibration.hazard_fit import HazardFitter
 from core.config import Settings
 from data.storage.repo import MarketDataRepository
@@ -48,6 +49,7 @@ async def run_pipeline(
     size_profiles: dict[str, float],
     mode: str,
     notes: str | None = None,
+    validation_share: float = 0.3,
 ) -> None:
     hazard_cfg = settings.paper.get("hazard", {})
     rho_min = float(hazard_cfg.get("rho_min", 1e-6))
@@ -67,12 +69,36 @@ async def run_pipeline(
 
     fitter = HazardFitter(rho_min=rho_min, rho_max=rho_max)
     if mode == "fit":
-        result = fitter.fit(dataset)
+        # Fit on the first part of the window and judge the result on the rest.
+        cut = start + (end - start) * (1.0 - validation_share)
+        training = replace(dataset, samples=[s for s in dataset.samples if s.ts < cut])
+        validation = replace(dataset, samples=[s for s in dataset.samples if s.ts >= cut])
+        if not training.samples or not validation.samples:
+            typer.echo("Fit not stored: the window is too short to validate it.")
+            raise typer.Exit(code=1)
+        result = fitter.fit(training)
+        comparison = compare_models(
+            result,
+            training=training,
+            validation=validation,
+            hazard_config=hazard_cfg,
+            tick_size=builder.tick_size,
+        )
+        for line in comparison.lines():
+            typer.echo(line)
+        if not comparison.fit_wins:
+            typer.echo("Fit not stored: it does not beat the other models on unseen data.")
+            raise typer.Exit(code=1)
+        result.metadata.update(
+            validated=1.0,
+            validation_time_error_s=comparison.time_error_s["fit"],
+            validation_fill_brier=comparison.fill_brier["fit"],
+        )
         fit_id = await persistence.insert_fit(
             symbol=symbol,
             fit=result,
-            dataset_start=dataset.samples[0].ts,
-            dataset_end=dataset.samples[-1].ts,
+            dataset_start=training.samples[0].ts,
+            dataset_end=training.samples[-1].ts,
             notes=notes,
         )
         typer.echo(f"Stored hazard fit #{fit_id} for {symbol}")
@@ -117,6 +143,9 @@ def main(
     deltas: str = typer.Option("0,1,2,3", help="Comma-separated tick deltas"),
     size_set: str = typer.Option("default", help="Size profile preset (default/small/mid)"),
     notes: str | None = typer.Option(None, help="Optional notes stored with artefacts"),
+    validation_share: float = typer.Option(
+        0.3, min=0.05, max=0.9, help="Last part of the window, kept to validate a fit"
+    ),
 ) -> None:
     symbol = symbol.upper()
     start_ts = _parse_datetime(start)
@@ -152,6 +181,7 @@ def main(
                 size_profiles=dict(size_profiles),
                 mode=mode.lower(),
                 notes=notes,
+                validation_share=validation_share,
             )
         finally:
             # Connections belong to this event loop and must be closed in it.
