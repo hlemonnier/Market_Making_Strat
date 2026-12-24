@@ -82,20 +82,36 @@ class ReplaceConfig:
 @dataclass(slots=True)
 class SkewConfig:
     use_ofi: bool
-    beta_ofi: float
+    beta_ofi_bps: float
     use_imbalance: bool
-    beta_imb: float
-    max_shift_ticks: int
+    beta_imb_bps: float
+    max_shift_bps: float
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any] | None) -> "SkewConfig":
         data = data or {}
         return cls(
             use_ofi=_bool(data.get("use_ofi"), True),
-            beta_ofi=_float(data.get("beta_ofi"), 0.0),
+            beta_ofi_bps=_float(data.get("beta_ofi_bps"), 0.0),
             use_imbalance=_bool(data.get("use_imbalance"), False),
-            beta_imb=_float(data.get("beta_imb"), 0.0),
-            max_shift_ticks=_int(data.get("max_shift_ticks"), 10),
+            beta_imb_bps=_float(data.get("beta_imb_bps"), 0.0),
+            max_shift_bps=_float(data.get("max_shift_bps"), 1.0),
+        )
+
+
+@dataclass(slots=True)
+class GateConfig:
+    """Moves of the mid over 200 ms that stop quoting on both sides, or on one."""
+
+    skip_ticks: float
+    one_side_ticks: float
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any] | None) -> "GateConfig":
+        data = data or {}
+        return cls(
+            skip_ticks=_float(data.get("skip_ticks"), 0.8),
+            one_side_ticks=_float(data.get("one_side_ticks"), 0.3),
         )
 
 
@@ -140,6 +156,7 @@ class KillSwitchV15Config:
     sigma_p99: float
     cancels_per_min_max: int
     tox_bps_500ms: float
+    tox_min_fills: int
     cooldown_s: float
 
     @classmethod
@@ -151,6 +168,7 @@ class KillSwitchV15Config:
             sigma_p99=_float(data.get("sigma_p99"), 1.0),
             cancels_per_min_max=_int(data.get("cancels_per_min_max"), 1_000_000),
             tox_bps_500ms=_float(data.get("tox_bps_500ms"), -10.0),
+            tox_min_fills=_int(data.get("tox_min_fills"), 1),
             cooldown_s=_float(data.get("cooldown_s"), 60.0),
         )
 
@@ -201,6 +219,7 @@ class PeggingConfig:
 class V15Config:
     replace: ReplaceConfig
     skew: SkewConfig
+    gate: GateConfig
     tau: TauConfig
     sizing: SizingConfig
     killswitch: KillSwitchV15Config
@@ -214,6 +233,7 @@ class V15Config:
         return cls(
             replace=ReplaceConfig.from_mapping(data.get("replace")),
             skew=SkewConfig.from_mapping(data.get("skew")),
+            gate=GateConfig.from_mapping(data.get("gate")),
             tau=TauConfig.from_mapping(data.get("tau")),
             sizing=SizingConfig.from_mapping(data.get("sizing")),
             killswitch=KillSwitchV15Config.from_mapping(data.get("killswitch")),
@@ -228,6 +248,7 @@ __all__ = [
     "ReplaceConfig",
     "ReplaceWeights",
     "SkewConfig",
+    "GateConfig",
     "TauConfig",
     "SizingConfig",
     "KillSwitchV15Config",

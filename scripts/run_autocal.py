@@ -27,7 +27,9 @@ def main(
     venue: str = typer.Option("binance_spot", help="Venue key from configs"),
     window_seconds: int = typer.Option(3600, help="Sliding window (seconds) for statistics."),
     fill_target: float = typer.Option(0.3, help="Target fill ratio at best quote."),
-    ticks_target: float = typer.Option(3.0, help="Target mid shift (in ticks) at Qmax."),
+    ticks_target: float | None = typer.Option(
+        None, help="Shift in ticks at Qmax (default: autocal.ticks_target in as.yml)."
+    ),
 ) -> None:
     """Run the calibration loop once."""
 
@@ -47,7 +49,11 @@ def main(
                 strategy_config=strat_cfg,
                 window_seconds=window_seconds,
                 fill_ratio_target=fill_target,
-                ticks_target=ticks_target,
+                ticks_target=(
+                    ticks_target
+                    if ticks_target is not None
+                    else float(strat_cfg.get("autocal", {}).get("ticks_target", 3.0))
+                ),
             )
             result = await calibrator.run()
             if result is None:

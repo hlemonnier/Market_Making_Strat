@@ -335,8 +335,9 @@ class MemoryRepository:
     async def insert_mm_params(self, params: Row) -> None:
         self.params.append(dict(params))
 
-    async def latest_mm_params(self, symbol: str) -> Row | None:
-        return self.params[-1] if self.params else None
+    async def latest_mm_params(self, symbol: str, *, before: datetime | None = None) -> Row | None:
+        rows = [row for row in self.params if before is None or row["ts"] <= before]
+        return max(rows, key=lambda row: row["ts"]) if rows else None
 
     async def register_run(self, *, run_uuid: UUID, **values: Any) -> int:
         self.runs[run_uuid] = dict(values)
@@ -372,7 +373,7 @@ def record_market(
         asks = {round(mid + 0.01 * (i + 1), 2): 1.0 + i for i in range(5)}
         return bids, asks
 
-    pattern = (0.0, -2.5, 0.0, 2.5)
+    pattern = (0.0, -15.0, 0.0, 15.0)
     bids, asks = ladder(base)
     update_id = first_update_id
     if snapshot:

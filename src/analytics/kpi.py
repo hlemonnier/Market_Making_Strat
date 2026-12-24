@@ -476,7 +476,7 @@ class KPIAggregator:
         )
         replaces_saved = self.runtime_stats.get("replaces_saved")
         maker_share_window = self.runtime_stats.get("maker_share_pct_5m")
-        toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_mean")
+        toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_session_mean")
 
         strategy = {
             "exposures_count": len(exposures),
@@ -611,21 +611,14 @@ class KPIAggregator:
 
     def _latency_section(self, orders: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         place_latencies: list[float] = []
-        cancel_latencies: list[float] = []
+        # From the request to the answer. Orders do not store when their cancel was asked for.
+        cancel_latencies: list[float] = list(self.runtime_stats.get("cancel_latency_ms") or [])
         for order in orders:
             ts_submit = order.get("ts_submit")
             ts_ack = order.get("ts_ack")
-            ts_done = order.get("ts_done")
-            status = (order.get("status") or "").upper()
-
             place_ms = _ms_delta(ts_submit, ts_ack)
             if place_ms is not None:
                 place_latencies.append(place_ms)
-
-            if status == "CANCELED":
-                cancel_ms = _ms_delta(ts_ack, ts_done)
-                if cancel_ms is not None:
-                    cancel_latencies.append(cancel_ms)
 
         hazard_stats = self.runtime_stats.get("hazard", {}) or {}
         hazard_mode = hazard_stats.get("mode") or self.hazard_mode

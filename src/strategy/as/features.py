@@ -6,16 +6,10 @@ from bisect import bisect_left, insort
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from math import exp, log
 from typing import Any, Deque, Iterable, List, Optional, Tuple
 
 from core.types import EventType, MarketDataEvent
-
-
-def _decay_constant(half_life: float, dt: float) -> float:
-    if half_life <= 0 or dt <= 0:
-        return 1.0
-    return 1.0 - exp(-log(2.0) * dt / half_life)
+from core.volatility import SampledVolatility
 
 
 class RollingWindow:
@@ -100,21 +94,21 @@ class FeatureExtractor:
         ofi_window_s: float = 0.5,
         depth_window_s: float = 300.0,
         velocity_window_s: float = 0.2,
-        variance_dt_floor_s: float = 0.05,
+        volatility_interval_s: float = 1.0,
     ) -> None:
-        self._half_life = max(half_life_s, 1e-3)
+        self._volatility = SampledVolatility(
+            half_life_s=half_life_s, interval_s=volatility_interval_s
+        )
         self._sigma_floor = floor
         self._sigma_ceil = ceil
         self._tick_size = max(tick_size, 1e-12)
         self._ofi_window = max(ofi_window_s, 0.1)
         self._depth_window = max(depth_window_s, 1.0)
         self._velocity_window = max(velocity_window_s, 0.05)
-        self._variance_dt_floor = max(variance_dt_floor_s, 1e-6)
 
-        self._last_mid_for_vol: float | None = None
+        self._last_mid: float | None = None
         self._prev_mid_snapshot: float | None = None
         self._last_ts: datetime | None = None
-        self._ewma_var: float = 0.0
         self._sigma_samples = RollingWindow(maxlen=3_600)
 
         self._best_bid: float | None = None
@@ -141,8 +135,9 @@ class FeatureExtractor:
         if mid is None:
             return
 
-        if self._last_mid_for_vol is None or self._last_ts is None:
-            self._last_mid_for_vol = mid
+        if self._last_mid is None or self._last_ts is None:
+            self._volatility.update(ts_event, mid)
+            self._last_mid = mid
             self._prev_mid_snapshot = mid
             self._last_ts = ts_event
             sigma = self.sigma
@@ -154,19 +149,9 @@ class FeatureExtractor:
         dt = max((ts_event - self._last_ts).total_seconds(), 0.0)
         if dt <= 0:
             return
-        alpha = _decay_constant(self._half_life, dt)
-        prev_mid = max(self._last_mid_for_vol, 1e-12)
-        try:
-            log_ret = log(mid / prev_mid)
-        except (ValueError, ZeroDivisionError):
-            log_ret = 0.0
-        dt_eff = max(dt, self._variance_dt_floor)
-        sqrt_dt = dt_eff**0.5
-        scaled = log_ret / sqrt_dt
-        self._ewma_var = (1 - alpha) * self._ewma_var + alpha * scaled * scaled
-
-        self._prev_mid_snapshot = self._last_mid_for_vol
-        self._last_mid_for_vol = mid
+        self._volatility.update(ts_event, mid)
+        self._prev_mid_snapshot = self._last_mid
+        self._last_mid = mid
         self._last_ts = ts_event
 
         sigma = self.sigma
@@ -184,7 +169,7 @@ class FeatureExtractor:
 
     @property
     def sigma(self) -> float:
-        sigma = self._ewma_var**0.5 if self._ewma_var > 0 else 0.0
+        sigma = self._volatility.value
         if sigma < self._sigma_floor:
             return self._sigma_floor
         if sigma > self._sigma_ceil:

@@ -73,6 +73,9 @@ class QuoteRouter:
         self.maker_tif = maker_tif
         self.tick_size = tick_size
         self._active: Dict[OrderSide, ActiveQuote] = {}
+        # Orders asked to leave, with the time of the request, until the venue answers.
+        self._cancelling: Dict[str, tuple[ActiveQuote, datetime]] = {}
+        self._cancel_latency_ms: list[float] = []
         self._exposures = exposures
         self._inventory = inventory_manager
         self._run_id = run_id
@@ -89,30 +92,35 @@ class QuoteRouter:
         self._ev_fills: list[float] = []
 
     async def on_order_update(self, order: Order) -> None:
+        requested = self._cancelling.get(order.order_id)
         state = self._active.get(order.side)
-        if state and state.order.order_id == order.order_id:
-            state.order = order
-            if order.status in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
-                ts = self.clock.now()
-                if order.status is OrderStatus.REJECTED:
-                    self._last_reject_ts[order.side] = ts
-                    self._exposures.discard(order.order_id)
-                else:
-                    await self._exposures.stop(order_id=order.order_id, ts_end=ts)
-                if order.order_id in self._replacement_ids:
-                    if order.status is OrderStatus.FILLED:
-                        self._replace_filled += 1
-                    self._replacement_ids.discard(order.order_id)
-                if order.status is OrderStatus.CANCELLED:
-                    self._inventory.record_cancel(ts)
-                self._active.pop(order.side, None)
-                if order.status is OrderStatus.FILLED and state.ev_bps is not None:
-                    self._ev_fills.append(state.ev_bps)
-
-    async def on_cancel(self, order_id: str) -> None:
-        for side, state in list(self._active.items()):
-            if state.order.order_id == order_id:
-                self._active.pop(side, None)
+        if requested is not None:
+            state = requested[0]
+        elif state is None or state.order.order_id != order.order_id:
+            return
+        state.order = order
+        if order.status not in {OrderStatus.CANCELLED, OrderStatus.FILLED, OrderStatus.REJECTED}:
+            return
+        ts = self.clock.now()
+        if order.status is OrderStatus.REJECTED:
+            self._last_reject_ts[order.side] = ts
+            self._exposures.discard(order.order_id)
+        else:
+            await self._exposures.stop(order_id=order.order_id, ts_end=ts)
+        if order.order_id in self._replacement_ids:
+            if order.status is OrderStatus.FILLED:
+                self._replace_filled += 1
+            self._replacement_ids.discard(order.order_id)
+        if requested is not None:
+            self._cancelling.pop(order.order_id)
+            if order.status is OrderStatus.CANCELLED:
+                self._cancel_latency_ms.append((ts - requested[1]).total_seconds() * 1000.0)
+        else:
+            self._active.pop(order.side, None)
+            if order.status is OrderStatus.CANCELLED:
+                self._inventory.record_cancel(ts)
+        if order.status is OrderStatus.FILLED and state.ev_bps is not None:
+            self._ev_fills.append(state.ev_bps)
 
     async def process(
         self,
@@ -142,7 +150,9 @@ class QuoteRouter:
             )
             state.score = score
             state.score_breakdown = breakdown
-            if self._should_replace(score=score, state=state, now=now, candidate=candidate):
+            if self._should_replace(
+                score=score, breakdown=breakdown, state=state, now=now, candidate=candidate
+            ):
                 self._log_replace(
                     state=state,
                     candidate=candidate,
@@ -264,19 +274,20 @@ class QuoteRouter:
         return max(int(offset), 0)
 
     async def _cancel(self, state: ActiveQuote, *, reason: str) -> None:
+        """Ask for a cancel. The order can still trade until the venue confirms it."""
+
         ts = self.clock.now()
+        self._active.pop(state.order.side, None)
+        self._cancelling[state.order.order_id] = (state, ts)
+        self._inventory.record_cancel(ts)
         await self.bus.publish(
             "order_cancel", CancelRequest(order_id=state.order.order_id, reason=reason, ts=ts)
         )
-        await self._exposures.stop(order_id=state.order.order_id, ts_end=ts)
-        self._inventory.record_cancel(ts)
-        self._active.pop(state.order.side, None)
-        self._replacement_ids.discard(state.order.order_id)
 
     def active_quote(self, side: OrderSide) -> Optional[ActiveQuote]:
         return self._active.get(side)
 
-    def metrics_snapshot(self) -> dict[str, float | int | None]:
+    def metrics_snapshot(self) -> dict[str, float | int | list[float] | None]:
         ev_place = _mean_or_none(self._ev_submissions)
         ev_fill = _mean_or_none(self._ev_fills)
         return {
@@ -285,6 +296,7 @@ class QuoteRouter:
             "replaces_saved": self._replaces_saved,
             "ev_bps_place_mean": ev_place,
             "ev_bps_fill_mean": ev_fill,
+            "cancel_latency_ms": list(self._cancel_latency_ms),
         }
 
     # ------------------------------------------------------------------
@@ -307,19 +319,21 @@ class QuoteRouter:
             drift = min(abs(snapshot.mid - snapshot.prev_mid) / self.tick_size, 1.0)
 
         side_sign = 1.0 if state.order.side is OrderSide.BUY else -1.0
-        ofi_raw = snapshot.ofi_0p5 * side_sign
-        ofi = max(0.0, min(ofi_raw, 1.0))
+        # Sellers press on our bid, buyers on our ask.
+        ofi = max(0.0, min(-snapshot.ofi_0p5 * side_sign, 1.0))
 
         vol = 0.0
         if snapshot.sigma_p50 > 1e-9:
             vol = min(snapshot.sigma / snapshot.sigma_p50, 1.0)
 
-        target_delta: float = abs(candidate.delta_ticks)
-        if target_delta <= 0 and candidate.half_spread is not None and self.tick_size > 0:
-            target_delta = max(candidate.half_spread / self.tick_size, 1.0)
-        spread_gap = max(0.0, (abs(state.delta_ticks) - target_delta) / max(target_delta, 1.0))
-        if spread_gap > 1.0:
-            spread_gap = 1.0
+        # Compare both prices with the mid of now: the market may have come to the quote.
+        approach = 0.0
+        spread_gap = 0.0
+        if snapshot.mid is not None and self.tick_size > 0:
+            target = max((snapshot.mid - candidate.price) * side_sign, self.tick_size)
+            distance = (snapshot.mid - state.price) * side_sign
+            approach = max(0.0, min((target - distance) / target, 1.0))
+            spread_gap = min(abs(target - distance) / target, 1.0)
 
         size_gap = 0.0
         if candidate.quantity > 0:
@@ -339,8 +353,9 @@ class QuoteRouter:
             + weights.spread_gap * spread_gap
             + weights.ttl * ttl_term
         )
-        score = max(score, ttl_term)
+        score = max(score, ttl_term, approach)
         breakdown = {
+            "approach": approach,
             "drift": drift,
             "ofi": ofi,
             "vol": vol,
@@ -354,6 +369,7 @@ class QuoteRouter:
         self,
         *,
         score: float,
+        breakdown: dict[str, float],
         state: ActiveQuote,
         now: datetime,
         candidate: QuoteCandidate,
@@ -361,11 +377,15 @@ class QuoteRouter:
         cfg = self._replace_config
         if cfg is None:
             return True
+        if score < cfg.theta:
+            return False
+        if breakdown["approach"] >= cfg.theta:
+            return True  # Too close to the market to wait for anything else.
         hold_elapsed = (now - state.ts_created).total_seconds() * 1000.0
         if hold_elapsed < cfg.min_hold_ms:
             return False
-        if score < cfg.theta:
-            return False
+        if breakdown["ttl"] >= 1.0:
+            return True
         if self._ev_replace_threshold_bps <= 0:
             return True
         current_ev = state.ev_bps

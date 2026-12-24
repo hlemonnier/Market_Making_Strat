@@ -130,7 +130,9 @@ def main(
     ),
     autocal_window: int = typer.Option(3600, help="Window (seconds) for auto-calibration inputs."),
     autocal_fill_target: float = typer.Option(0.3, help="Target fill ratio at best quote."),
-    autocal_ticks_target: float = typer.Option(3.0, help="Target mid shift (in ticks) at Qmax."),
+    autocal_ticks_target: float | None = typer.Option(
+        None, help="Shift in ticks at Qmax (default: autocal.ticks_target in as.yml)."
+    ),
 ) -> None:
     """Run the strategy, ingest source, and paper engine concurrently."""
 
@@ -159,21 +161,19 @@ def main(
         if "refresh_ms" not in strat_cfg:
             strat_cfg["refresh_ms"] = 100
 
-        autocal_cfg = (
-            strat_cfg.get("autocal", {}) if isinstance(strat_cfg.get("autocal"), dict) else {}
-        )
+        autocal_cfg = strat_cfg.setdefault("autocal", {})
+        if autocal_ticks_target is not None:
+            # The strategy turns the target into a risk aversion, so it must read the same one.
+            autocal_cfg["ticks_target"] = autocal_ticks_target
         effective_autocal_interval = autocal_interval
         effective_autocal_window = autocal_window
         effective_autocal_fill_target = autocal_fill_target
-        effective_autocal_ticks_target = autocal_ticks_target
+        effective_autocal_ticks_target = float(autocal_cfg.get("ticks_target", 3.0))
         if effective_autocal_interval <= 0 and autocal_cfg.get("enable"):
             effective_autocal_interval = int(autocal_cfg.get("interval_s", 900))
             effective_autocal_window = int(autocal_cfg.get("window_s", effective_autocal_window))
             effective_autocal_fill_target = float(
                 autocal_cfg.get("fill_ratio_target", effective_autocal_fill_target)
-            )
-            effective_autocal_ticks_target = float(
-                autocal_cfg.get("ticks_target", effective_autocal_ticks_target)
             )
 
         mode = "live" if stream else "replay"

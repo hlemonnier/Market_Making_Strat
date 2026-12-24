@@ -60,10 +60,10 @@ def test_ofi_and_imbalance_shift_reservation_symmetrically() -> None:
     cfg = SkewConfig.from_mapping(
         {
             "use_ofi": True,
-            "beta_ofi": 0.5,
+            "beta_ofi_bps": 0.5,
             "use_imbalance": True,
-            "beta_imb": 1.0,
-            "max_shift_ticks": 3,
+            "beta_imb_bps": 1.0,
+            "max_shift_bps": 3,
         }
     )
     controller = _make_controller(cfg)
@@ -74,7 +74,8 @@ def test_ofi_and_imbalance_shift_reservation_symmetrically() -> None:
         reservation=reservation, snapshot=bullish_snapshot
     )
     bullish_shift = shifted_up - reservation
-    assert bullish_shift > 0
+    # (0.5 * 1.0 + 1.0 * 0.3) bps of 100
+    assert bullish_shift == pytest.approx(0.008)
 
     bearish_snapshot = _snapshot(ofi_0p5=-1.0, imbalance=0.2)
     shifted_down = controller._apply_microstructure_skew(
@@ -89,10 +90,10 @@ def test_skew_respects_shift_caps() -> None:
     cfg = SkewConfig.from_mapping(
         {
             "use_ofi": True,
-            "beta_ofi": 5.0,
+            "beta_ofi_bps": 5.0,
             "use_imbalance": False,
-            "beta_imb": 0.0,
-            "max_shift_ticks": 1,
+            "beta_imb_bps": 0.0,
+            "max_shift_bps": 1,
         }
     )
     controller = _make_controller(cfg)

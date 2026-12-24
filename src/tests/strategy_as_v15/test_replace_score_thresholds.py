@@ -129,14 +129,14 @@ async def test_replace_score_thresholds_respects_theta_and_counts_saves() -> Non
     assert not bus.messages  # no cancel / replace triggered
     assert router.metrics_snapshot()["replaces_saved"] == 1
 
-    # High score after min_hold: strong drift + adverse OFI forces replacement
+    # High score after min_hold: strong drift + sellers pressing on the bid force replacement
     bus.messages.clear()
     state.ts_created = now - timedelta(milliseconds=1200)
     high_candidate = QuoteCandidate(side=OrderSide.BUY, price=100.04, quantity=0.012, delta_ticks=0)
     high_snapshot = _snapshot(
         ts=now + timedelta(milliseconds=1300),
         prev_mid=99.95,
-        ofi_0p5=1.0,
+        ofi_0p5=-1.0,
         sigma=0.02,
         sigma_p50=0.02,
     )

@@ -33,14 +33,14 @@ def _message(stream: str, data: dict[str, Any]) -> str:
 
 
 class LiveFeed:
-    """A quiet market that drops 3 USDC after a second, then ends the session."""
+    """A quiet market that drops 15 USDC after a second, then ends the session."""
 
     def __init__(self) -> None:
         self.update_id = 100
 
     async def __aiter__(self):
         for step in range(30):
-            bid = 59_999.9 if step < 20 else 59_996.9
+            bid = 59_999.9 if step < 20 else 59_984.9
             now = int(time.time() * 1000)
             first, self.update_id = self.update_id + 1, self.update_id + 2
             old = [["59999.90", "0"]] if step == 20 else []
@@ -176,4 +176,4 @@ def test_standalone_paper_engine_uses_exchange_filters(monkeypatch) -> None:
     assert isinstance(result.exception, (KeyboardInterrupt, SystemExit)) or result.exit_code
     risk = engines[0].risk
     assert (risk.tick_size, risk.lot_size, risk.min_notional) == (0.1, 0.001, 5.0)
-    assert engines[0].book.best_bid()[0] == 59_996.9
+    assert engines[0].book.best_bid()[0] == 59_984.9

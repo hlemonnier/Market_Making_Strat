@@ -47,6 +47,8 @@ class InventoryManager:
         self._fill_samples: Deque[Tuple[datetime, bool]] = deque()
         self._toxicity_samples: Deque[Tuple[datetime, float]] = deque()
         self._toxicity_total = Fraction()  # Exact, so removing old samples leaves no residue.
+        self._session_toxicity = 0.0
+        self._session_toxicity_count = 0
 
         self._killswitched_until: datetime | None = None
         self._kill_reason: str | None = None
@@ -103,6 +105,8 @@ class InventoryManager:
             ts = ts.replace(tzinfo=timezone.utc)
         self._toxicity_samples.append((ts, tox_bps))
         self._toxicity_total += Fraction(tox_bps)
+        self._session_toxicity += tox_bps
+        self._session_toxicity_count += 1
         self._prune_toxicity(ts)
 
     # ------------------------------------------------------------------
@@ -116,6 +120,10 @@ class InventoryManager:
                 return True
             self._killswitched_until = None
             self._kill_reason = None
+            # Nothing traded meanwhile, so the fills that stopped us would stop us again.
+            self._fill_samples.clear()
+            self._toxicity_samples.clear()
+            self._toxicity_total = Fraction()
 
         triggers: list[str] = []
         adv = self.kill_switch_adv
@@ -140,7 +148,8 @@ class InventoryManager:
             triggers.append("maker_share")
 
         tox_mean = self._toxicity_mean(now)
-        if tox_mean is not None and tox_mean <= adv.tox_bps_500ms:
+        enough_fills = len(self._toxicity_samples) >= adv.tox_min_fills
+        if tox_mean is not None and enough_fills and tox_mean <= adv.tox_bps_500ms:
             triggers.append("toxicity")
 
         if triggers:
@@ -162,6 +171,11 @@ class InventoryManager:
             return False
         return True
 
+    def reduces(self, side: OrderSide) -> bool:
+        """Tell whether a fill on ``side`` brings the position closer to zero."""
+
+        return self.inventory < 0 if side is OrderSide.BUY else self.inventory > 0
+
     def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]:
         ts = self._ensure_ts(now)
         maker_share = self._maker_share_pct(ts)
@@ -177,6 +191,11 @@ class InventoryManager:
             "cash": self.cash,
             "maker_share_pct_5m": maker_share,
             "toxic_bps_500ms_mean": tox_mean,
+            "toxic_bps_500ms_session_mean": (
+                self._session_toxicity / self._session_toxicity_count
+                if self._session_toxicity_count
+                else None
+            ),
             "cancels_per_min": float(cancels),
             "killswitch_active": killswitch_active,
             "killswitch_reason": self._kill_reason,
