@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 
 def _iso(ts: datetime | str | None) -> str | None:
@@ -88,20 +88,21 @@ def _build_timeseries(fills: Iterable[Mapping[str, Any]]) -> dict[str, list]:
     }
 
 
-def _build_ttf_samples(exposures: Iterable[Mapping[str, Any]]) -> list[float]:
-    samples: list[float] = []
-    for row in exposures:
-        fills_cnt = int(row.get("fills_cnt", 0))
-        if fills_cnt <= 0:
+def _build_ttf_samples(
+    orders: Iterable[Mapping[str, Any]], fills: Iterable[Mapping[str, Any]]
+) -> list[float]:
+    """Return the seconds from submission to first fill of each filled order."""
+
+    submitted = {str(row.get("id")): _parse_ts(row.get("ts_submit")) for row in orders}
+    waits: dict[str, float] = {}
+    for row in fills:
+        order_id = str(row.get("order_id"))
+        start, end = submitted.get(order_id), _parse_ts(row.get("ts"))
+        if start is None or end is None:
             continue
-        time_exposed = row.get("time_exposed")
-        if time_exposed is None:
-            continue
-        try:
-            samples.append(float(time_exposed))
-        except (TypeError, ValueError):
-            continue
-    return samples
+        wait = max(end.timestamp() - start.timestamp(), 0.0)
+        waits[order_id] = min(wait, waits.get(order_id, wait))
+    return [round(wait, 6) for wait in waits.values()]
 
 
 def _section(value: object) -> Mapping[str, Any]:
@@ -111,12 +112,12 @@ def _section(value: object) -> Mapping[str, Any]:
 def render_html_report(
     *,
     summary: Mapping[str, Any],
-    fills: Iterable[Mapping[str, Any]],
-    exposures: Iterable[Mapping[str, Any]],
+    orders: Sequence[Mapping[str, Any]],
+    fills: Sequence[Mapping[str, Any]],
     output_path: Path,
 ) -> None:
     timeseries = _build_timeseries(fills)
-    ttf_samples = _build_ttf_samples(exposures)
+    ttf_samples = _build_ttf_samples(orders, fills)
     strategy = _section(summary.get("strategy"))
     pnl_section = _section(summary.get("pnl"))
     market = _section(summary.get("market"))
@@ -216,7 +217,7 @@ def render_html_report(
         <canvas id=\"chartInventory\" height=\"200\"></canvas>
       </div>
       <div class=\"card\">
-        <h2>TTF Histogram</h2>
+        <h2>Time to First Fill by Order</h2>
         <canvas id=\"chartTtf\" height=\"200\"></canvas>
       </div>
       <div class=\"card\">

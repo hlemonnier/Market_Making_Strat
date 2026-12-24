@@ -8,22 +8,27 @@ Failure modes covered:
 - two sessions with the same PnL get the same sharpe_like, whatever they risked
 - order flow ignores price moves, so steady buying averages out to nothing
 - the realised volatility falls when the venue sends more quotes per second
+- the report charts how long filled orders lived as their time to fill
 """
 
 from __future__ import annotations
 
 import importlib
+import json
 import math
+import re
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from analytics import KPIAggregator
 from analytics.report import _build_timeseries
-from tests.offline_market import SYMBOL, T0, VENUE
+from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository
 
 Row = dict[str, Any]
+RUN = "00000000-0000-0000-0000-000000000001"
 
 
 def at(seconds: float) -> datetime:
@@ -47,12 +52,12 @@ def quote(
     return {"ts": at(seconds), "bid": bid, "ask": ask, "bid_sz": bid_sz, "ask_sz": ask_sz}
 
 
-def aggregator(seconds: float) -> KPIAggregator:
+def aggregator(seconds: float, repo: MemoryRepository | None = None) -> KPIAggregator:
     """Return the KPIs of a session that lasts ``seconds`` from T0."""
 
     return KPIAggregator(
-        repo=None,
-        run_uuid="run",
+        repo=repo,
+        run_uuid=RUN,
         symbol=SYMBOL,
         venue=VENUE,
         mode="replay",
@@ -203,3 +208,20 @@ def test_realized_volatility_does_not_depend_on_the_quote_rate(per_second: int) 
     rows = [quote(i / per_second, mid - 1, mid + 1) for i, mid in enumerate(mids)]
     market = aggregator(60)._market_section(rows, {})
     assert market["mid_sigma_realized"] == pytest.approx(math.log(1.01) * (4 / 8) ** 0.5)
+
+
+@pytest.mark.asyncio
+async def test_report_charts_the_time_to_first_fill(tmp_path: Path) -> None:
+    # Submitted at 2 s, filled in part at 2.1 and 3 s, gone at 3.8 s. The other never fills.
+    repo = MemoryRepository()
+    for name in ("filled", "idle"):
+        repo.orders[name] = {"id": name, "run_id": RUN, "ts_submit": at(2)}
+    for ts in (2.1, 3):
+        repo.fills.append({**fill(ts, "BUY", 1, 100), "order_id": "filled", "run_id": RUN})
+    repo.exposures.append({"run_id": RUN, "time_exposed": 1.8, "fills_cnt": 2})
+
+    await aggregator(60, repo).compute(tmp_path)
+    page = (tmp_path / "report.html").read_text(encoding="utf-8")
+    chart = re.search(r"ttfSamples = (.*);", page)
+    assert chart is not None
+    assert json.loads(chart[1]) == [0.1]

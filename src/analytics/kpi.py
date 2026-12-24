@@ -312,8 +312,8 @@ class KPIAggregator:
         try:
             render_html_report(
                 summary=summary,
+                orders=orders,
                 fills=fills,
-                exposures=exposures,
                 output_path=output_dir / "report.html",
             )
         except Exception:  # pragma: no cover - the JSON summary is already written
