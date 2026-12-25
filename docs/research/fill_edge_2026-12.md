@@ -118,9 +118,12 @@ next one. From 2025-03-06 to 2026-12-23, at a fee of 0:
 
 | Contract | Fills a day | Value after 60 s (bps) | Result |
 |---|---|---|---|
-| SOLUSDC | 169 | -1.97 [-5.16, 2.93] | failed |
+| SOLUSDC | 69 | -1.66 [-6.81, 6.42] | failed |
 | ETHUSDC | 553 | -0.20 [-1.22, 0.80] | failed |
 | BTCUSDC | 246 | -0.04 [-3.34, 2.61] | failed |
+
+SOL's price step went from 0.001 to 0.01 USD on 2024-10-14. The first version of this table missed it and gave SOLUSDC
+-1.97 bps [-5.16, 2.93].
 
 This does not refute the SOLUSDC result of March 2024. The strategy differs, the filter is weaker without quotes, and
 the interval still contains +1.25. It only gives no support to it.
@@ -131,7 +134,9 @@ the interval still contains +1.25. It only gives no support to it.
 - An independent check found the same numbers. Filling only the size that really traded through gives 1.13 bps, not 1.25.
   The gain is uneven: 11 USD a day in the first half of the test, 39 in the second.
 - It is one of 88 combinations of market, fee and place that were looked at.
-- What would settle it is a few weeks of recorded live quotes of SOLUSDC and SOLUSDT, then the same frozen model.
+- What would settle it is a few weeks of recorded live quotes of SOLUSDC and SOLUSDT, then the same frozen model. The
+  recording started on 2026-12-25, with its rule in [solusdc_live_test.md](solusdc_live_test.md). The market has changed:
+  one price step is now 1.6 bps, against less than 0.1 in March 2024.
 
 ## Limits
 - The simulator flatters the quoter on three points: latency is constant, its orders move nobody, and it is filled
