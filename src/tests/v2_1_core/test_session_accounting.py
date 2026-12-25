@@ -8,23 +8,8 @@ Failure modes covered:
 import pytest
 
 from accounting.reporting import MultiSessionAccounting, SessionAccounting
-from core.types import Fill, OrderSide
-from tests.offline_market import SYMBOL, T0, VENUE, bbo
-
-
-def _fill(side: OrderSide, price: float, quantity: float, fee: float) -> Fill:
-    return Fill(
-        order_id="o",
-        symbol=SYMBOL,
-        venue=VENUE,
-        side=side,
-        price=price,
-        quantity=quantity,
-        fee=fee,
-        liquidity="maker",
-        ts_event=T0,
-        ts_ingest=T0,
-    )
+from core.types import OrderSide
+from tests.offline_market import SYMBOL, bbo, make_fill
 
 
 @pytest.mark.asyncio
@@ -34,8 +19,8 @@ async def test_round_trip_and_open_position_reconcile(mark_mode: str, mark: floa
     multi = MultiSessionAccounting(mark_mode=mark_mode, seed_symbols=(SYMBOL,))
     for book in (single, multi):
         await book.on_market_data(bbo(101.0, 102.0))
-        await book.on_fill(_fill(OrderSide.BUY, 100.0, 2.0, 0.02))
-        await book.on_fill(_fill(OrderSide.SELL, 103.0, 1.0, 0.01))
+        await book.on_fill(make_fill(OrderSide.BUY, 2.0, 100.0, fee=0.02))
+        await book.on_fill(make_fill(OrderSide.SELL, 1.0, 103.0, fee=0.01))
 
     expected = -2.0 * 100.0 + 1.0 * 103.0 - 0.03 + 1.0 * mark
     report = single.snapshot()

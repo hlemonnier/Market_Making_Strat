@@ -7,11 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import random
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Callable, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Callable, Iterable, Literal, Mapping, Sequence
 from uuid import UUID
 
 import pytest
@@ -94,6 +95,42 @@ def make_order(
         stop_price=stop_price,
         trigger_side=trigger_side,
     )
+
+
+def make_fill(
+    side: OrderSide,
+    quantity: float,
+    price: float = 100.0,
+    *,
+    fee: float = 0.0,
+    liquidity: Literal["maker", "taker"] = "maker",
+    ts: datetime = T0,
+) -> Fill:
+    return Fill("o", SYMBOL, VENUE, side, price, quantity, fee, liquidity, ts, ts)
+
+
+def feature_snapshot(mid: float = 100.0, **overrides: Any) -> Any:
+    """Return what the strategy sees of a still market around ``mid``."""
+
+    values: dict[str, Any] = {
+        "mid": mid,
+        "prev_mid": mid,
+        "bid": mid - 0.1,
+        "ask": mid + 0.1,
+        "bid_size": 1.0,
+        "ask_size": 1.0,
+        "spread": 0.2,
+        "sigma": 0.01,
+        "sigma_p50": 0.01,
+        "ofi_0p5": 0.0,
+        "imbalance": 0.5,
+        "depth_median_bid": 1.0,
+        "depth_median_ask": 1.0,
+        "mid_velocity": 0.0,
+        "ts": None,
+    }
+    features = importlib.import_module("strategy.as.features")
+    return features.FeatureSnapshot(**(values | overrides))
 
 
 # ---------------------------------------------------------------------------

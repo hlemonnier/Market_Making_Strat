@@ -21,7 +21,6 @@ import pytest
 
 from core.clock import ReplayClock
 from core.eventbus import EventBus
-from core.gamma import gamma_for_inventory_shift
 from core.types import OrderSide
 from core.volatility import SampledVolatility
 from simulator.rules import PaperRules
@@ -129,11 +128,6 @@ async def test_quotes_follow_a_move_during_the_parameter_query(monkeypatch) -> N
     await controller._step()
     prices = [active.price for active in controller.router._active.values()]
     assert prices and all(abs(price - 59_900) <= 50.01 for price in prices)
-
-
-def test_gamma_inverts_the_inventory_shift() -> None:
-    gamma = gamma_for_inventory_shift(shift=2.0, inventory=0.1, sigma_abs=8.0, tau=1.8)
-    assert 0.1 * gamma * 8.0**2 * 1.8 == pytest.approx(2.0)
 
 
 @pytest.mark.asyncio

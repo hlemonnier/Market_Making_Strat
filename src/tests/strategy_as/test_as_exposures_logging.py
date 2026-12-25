@@ -3,48 +3,29 @@
 from __future__ import annotations
 
 import importlib
-from datetime import datetime, timedelta, timezone
+from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
-from core.types import Order, OrderSide, OrderType
+from core.types import OrderSide
+from tests.offline_market import T0, MemoryRepository, make_order
 
 ExposureLogger = importlib.import_module("strategy.as.exposures").ExposureLogger
 
 
-class DummyRepo:
-    def __init__(self) -> None:
-        self.rows: list[dict[str, object]] = []
-
-    async def insert_exposure_batch(self, rows):
-        self.rows.extend(rows)
-        return len(rows)
-
-
 @pytest.mark.asyncio
 async def test_exposure_logger_records_window() -> None:
-    repo = DummyRepo()
+    repo = MemoryRepository()
     logger = ExposureLogger(repo=repo, symbol="BTCUSDC", tick_size=0.01)
 
-    ts_created = datetime(2025, 1, 1, 12, 0, tzinfo=timezone.utc)
-    order = Order(
-        order_id="ord-1",
-        client_id="ord-1",
-        symbol="BTCUSDC",
-        venue="binance_spot",
-        side=OrderSide.BUY,
-        type=OrderType.LIMIT,
-        price=100.0,
-        quantity=0.01,
-        ts_created=ts_created,
-    )
+    order = replace(make_order("ord-1", OrderSide.BUY, 0.01, 100.0), ts_created=T0)
     logger.start(order=order, delta_ticks=2, mid=100.1)
     logger.record_fill(order_id="ord-1", quantity=0.003)
-    ts_end = ts_created + timedelta(seconds=5)
-    await logger.stop(order_id="ord-1", ts_end=ts_end)
+    await logger.stop(order_id="ord-1", ts_end=T0 + timedelta(seconds=5))
 
-    assert len(repo.rows) == 1
-    row = repo.rows[0]
+    assert len(repo.exposures) == 1
+    row = repo.exposures[0]
     assert row["symbol"] == "BTCUSDC"
     assert row["side"] == OrderSide.BUY.name
     assert pytest.approx(row["time_exposed"], rel=1e-6) == 5.0

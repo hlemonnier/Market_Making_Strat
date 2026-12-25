@@ -16,11 +16,11 @@ from typing import Any
 import pytest
 
 from core.types import OrderSide
+from tests.offline_market import feature_snapshot
 
 inventory_mod = importlib.import_module("strategy.as.inventory")
 config_mod = importlib.import_module("strategy.as.config_v15")
 controller_mod = importlib.import_module("strategy.as.controller")
-FeatureSnapshot = importlib.import_module("strategy.as.features").FeatureSnapshot
 
 
 @pytest.mark.parametrize("advanced", [None, {"cancels_per_min_max": 800}])
@@ -51,23 +51,6 @@ def test_quote_sizes_stop_at_qmax(inventory: float) -> None:
     controller.inventory_size_kappa = 0.0
     controller.inventory_gate_threshold = 2.0
     controller.v15_config = SimpleNamespace(sizing=config_mod.SizingConfig.from_mapping({}))
-    snapshot = FeatureSnapshot(
-        mid=100.0,
-        prev_mid=100.0,
-        bid=99.9,
-        ask=100.1,
-        bid_size=1.0,
-        ask_size=1.0,
-        spread=0.2,
-        sigma=0.01,
-        sigma_p50=0.01,
-        ofi_0p5=0.0,
-        imbalance=0.5,
-        depth_median_bid=1.0,
-        depth_median_ask=1.0,
-        mid_velocity=0.0,
-        ts=None,
-    )
-    sizes, _ = controller._compute_sizes(snapshot)
+    sizes, _ = controller._compute_sizes(feature_snapshot())
     assert inventory + sizes[OrderSide.BUY] <= 0.1 + 1e-12
     assert inventory - sizes[OrderSide.SELL] >= -0.1 - 1e-12

@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Protocol
+from typing import Any
 
 import pytest
 
@@ -24,19 +24,6 @@ InventoryManager = inventory_mod.InventoryManager
 KillSwitchConfig = inventory_mod.KillSwitchConfig
 
 
-class ToxicityTracker(Protocol):
-    _toxicity_samples: deque[tuple[datetime, float]]
-
-    def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]: ...
-
-
-class ToxicityController(Protocol):
-    _pending_toxicity: deque[object]
-    inventory_mgr: ToxicityTracker
-
-    def _evaluate_pending_toxicity(self, *, now: datetime) -> None: ...
-
-
 class DummyFeatures:
     def __init__(self, mids: dict[datetime, float]) -> None:
         self._mids = mids
@@ -45,7 +32,7 @@ class DummyFeatures:
         return self._mids.get(ts)
 
 
-def _make_controller(mids: dict[datetime, float]) -> ToxicityController:
+def _make_controller(mids: dict[datetime, float]) -> Any:
     ctrl = AvellanedaStoikovV1.__new__(AvellanedaStoikovV1)
     ctrl.inventory_mgr = InventoryManager(
         qmax=1.0,

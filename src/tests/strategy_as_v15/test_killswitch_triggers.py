@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import importlib
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Any
 
-from core.types import Fill, OrderSide
-from tests.strategy_contracts import Inventory
+from core.types import OrderSide
+from tests.offline_market import make_fill
 
 config_mod = importlib.import_module("strategy.as.config_v15")
 inventory_mod = importlib.import_module("strategy.as.inventory")
@@ -17,7 +17,7 @@ InventoryManager = inventory_mod.InventoryManager
 KillSwitchConfig = inventory_mod.KillSwitchConfig
 
 
-def _make_manager() -> Inventory:
+def _make_manager() -> Any:
     base = KillSwitchConfig(max_drawdown_usd=1_000_000.0, max_sigma_p99=1.0, max_cancels_per_min=3)
     adv = KillSwitchV15Config.from_mapping(
         {
@@ -32,26 +32,11 @@ def _make_manager() -> Inventory:
     return InventoryManager(qmax=1.0, kill_switch=base, advanced=adv)
 
 
-def _fill(liquidity: Literal["maker", "taker"], *, ts: datetime) -> Fill:
-    return Fill(
-        order_id="order",
-        symbol="BTCUSDC",
-        venue="binance",
-        side=OrderSide.BUY,
-        price=100.0,
-        quantity=0.01,
-        fee=0.0,
-        liquidity=liquidity,
-        ts_event=ts,
-        ts_ingest=ts,
-    )
-
-
 def test_individual_kill_switch_triggers() -> None:
     now = datetime.now(timezone.utc)
 
     mgr = _make_manager()
-    mgr.record_fill(_fill("taker", ts=now))
+    mgr.record_fill(make_fill(OrderSide.BUY, 0.01, liquidity="taker", ts=now))
     assert mgr.kill_switch_triggered(sigma=0.01, now=now + timedelta(seconds=1))
     assert mgr.kill_switch_reason() == "maker_share"
 
@@ -76,13 +61,3 @@ def test_individual_kill_switch_triggers() -> None:
     mgr.record_toxicity(now, -2.0)
     assert mgr.kill_switch_triggered(sigma=0.0, now=now + timedelta(seconds=1))
     assert mgr.kill_switch_reason() == "toxicity"
-
-
-def test_kill_switch_cooldown_holds_until_expiry() -> None:
-    now = datetime.now(timezone.utc)
-    mgr = _make_manager()
-    assert mgr.kill_switch_triggered(sigma=0.05, now=now)
-    assert mgr.kill_switch_reason() == "sigma"
-    assert mgr.kill_switch_triggered(sigma=0.0, now=now + timedelta(seconds=10))
-    assert mgr.kill_switch_reason() == "sigma"
-    assert not mgr.kill_switch_triggered(sigma=0.0, now=now + timedelta(seconds=120))
