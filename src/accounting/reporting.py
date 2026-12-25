@@ -74,52 +74,6 @@ def _coerce_price(payload: Mapping[str, Any], *keys: str) -> float | None:
 
 
 @dataclass
-class SessionAccounting:
-    """Track fills and produce conservative PnL snapshots."""
-
-    mark_mode: str = "bid_ask"
-    ledger: Ledger = field(default_factory=Ledger)
-    last_bid: Optional[float] = None
-    last_ask: Optional[float] = None
-    last_mid: Optional[float] = None
-    fills: int = 0
-
-    async def on_fill(self, fill: Fill) -> None:
-        self.ledger.apply_fill(
-            side=fill.side, price=fill.price, quantity=fill.quantity, fee=fill.fee
-        )
-        self.fills += 1
-
-    async def on_market_data(self, event: MarketDataEvent) -> None:
-        if event.type is not EventType.BOOK_TICKER:
-            return
-        payload = event.payload
-        bid = _coerce_price(payload, "bid_price", "bid", "b")
-        ask = _coerce_price(payload, "ask_price", "ask", "a")
-        if bid is not None:
-            self.last_bid = bid
-        if ask is not None:
-            self.last_ask = ask
-        if bid is not None and ask is not None and ask > bid:
-            self.last_mid = (bid + ask) / 2
-
-    def snapshot(self) -> SessionReport:
-        if self.mark_mode.lower() == "mid":
-            unrealised = mid_mark(self.ledger.position, self.last_mid)
-        else:
-            unrealised = conservative_mark(self.ledger.position, self.last_bid, self.last_ask)
-        total = self.ledger.cash + unrealised
-        return SessionReport(
-            cash=self.ledger.cash,
-            position=self.ledger.position,
-            fees_paid=self.ledger.fees_paid,
-            unrealised_pnl=unrealised,
-            total_pnl=total,
-            notional_traded=self.ledger.notional_traded,
-        )
-
-
-@dataclass
 class _SymbolAccounting:
     ledger: Ledger = field(default_factory=Ledger)
     last_bid: Optional[float] = None
@@ -130,7 +84,7 @@ class _SymbolAccounting:
 
 @dataclass
 class MultiSessionAccounting:
-    """Aggregate SessionAccounting across multiple symbols."""
+    """Track fills and quotes of each symbol and report conservative PnL."""
 
     mark_mode: str = "bid_ask"
     seed_symbols: tuple[str, ...] = ()
@@ -227,6 +181,5 @@ __all__ = [
     "SessionReport",
     "SymbolSessionReport",
     "MultiSessionReport",
-    "SessionAccounting",
     "MultiSessionAccounting",
 ]
