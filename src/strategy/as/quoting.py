@@ -48,11 +48,7 @@ def reservation_price(
     sigma_abs = max(sigma_abs, 0.0)
     shift = inventory * gamma * (sigma_abs**2) * tau
     max_shift = config.max_shift_ticks * config.tick_size
-    if shift > max_shift:
-        shift = max_shift
-    elif shift < -max_shift:
-        shift = -max_shift
-    return mid - shift
+    return mid - min(max(shift, -max_shift), max_shift)
 
 
 def optimal_half_spread(
@@ -76,11 +72,7 @@ def optimal_half_spread(
 
     min_spread = config.min_spread_ticks * config.tick_size
     max_spread = config.max_spread_ticks * config.tick_size
-    if half_spread < min_spread:
-        half_spread = min_spread
-    elif half_spread > max_spread:
-        half_spread = max_spread
-    return half_spread
+    return min(max(half_spread, min_spread), max_spread)
 
 
 def make_quote_candidates(

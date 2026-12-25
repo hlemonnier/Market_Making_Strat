@@ -32,7 +32,7 @@ class DummyExposures:
         self.started: List[str] = []
         self.stopped: List[str] = []
 
-    def start(self, *, order, delta_ticks: int, mid: float | None) -> None:
+    def start(self, *, order, mid: float) -> None:
         self.started.append(order.order_id)
 
     async def stop(self, *, order_id: str, ts_end) -> None:

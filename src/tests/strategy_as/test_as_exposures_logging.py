@@ -20,8 +20,8 @@ async def test_exposure_logger_records_window() -> None:
     logger = ExposureLogger(repo=repo, symbol="BTCUSDC", tick_size=0.01)
 
     order = replace(make_order("ord-1", OrderSide.BUY, 0.01, 100.0), ts_created=T0)
-    logger.start(order=order, delta_ticks=2, mid=100.1)
-    logger.record_fill(order_id="ord-1", quantity=0.003)
+    logger.start(order=order, mid=100.1)
+    logger.record_fill(order_id="ord-1", quantity=0.003, ts=T0 + timedelta(seconds=2))
     await logger.stop(order_id="ord-1", ts_end=T0 + timedelta(seconds=5))
 
     assert len(repo.exposures) == 1

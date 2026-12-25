@@ -12,6 +12,14 @@ from core.types import EventType, MarketDataEvent
 from core.volatility import SampledVolatility
 
 
+def drop_older(series: Deque[Tuple[datetime, Any]], seconds: float, now: datetime) -> None:
+    """Remove the samples taken more than ``seconds`` before ``now``."""
+
+    horizon = timedelta(seconds=seconds)
+    while series and now - series[0][0] > horizon:
+        series.popleft()
+
+
 class RollingWindow:
     """The latest samples of a series, with their values also kept in order.
 
@@ -125,9 +133,6 @@ class FeatureExtractor:
         self._imbalance: float | None = None
         self._ofi_abs_window = max(self._ofi_window * 10.0, 30.0)
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
     def update(self, event: MarketDataEvent) -> None:
         ts_event = event.ts_event or datetime.now(timezone.utc)
         self._ingest_event(event=event, ts_event=ts_event)
@@ -159,7 +164,7 @@ class FeatureExtractor:
         self._sigma_history_cache.append(sigma)
 
         self._mid_history.append((ts_event, mid))
-        self._prune_time_series(self._mid_history, horizon_seconds=600.0, now=ts_event)
+        drop_older(self._mid_history, 600.0, ts_event)
 
     @property
     def mid(self) -> Optional[float]:
@@ -169,19 +174,10 @@ class FeatureExtractor:
 
     @property
     def sigma(self) -> float:
-        sigma = self._volatility.value
-        if sigma < self._sigma_floor:
-            return self._sigma_floor
-        if sigma > self._sigma_ceil:
-            return self._sigma_ceil
-        return sigma
+        return min(max(self._volatility.value, self._sigma_floor), self._sigma_ceil)
 
     def sigma_history(self) -> list[float]:
         return list(self._sigma_history_cache)
-
-    @property
-    def sigma_last(self) -> float:
-        return self.sigma
 
     def snapshot(self) -> FeatureSnapshot:
         now = self._last_ts
@@ -232,9 +228,6 @@ class FeatureExtractor:
             found = mid
         return found
 
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
     def _ingest_event(self, *, event: MarketDataEvent, ts_event: datetime) -> None:
         if event.type is EventType.BOOK_TICKER:
             bid = self._extract_float(event.payload, "bid_price")
@@ -295,7 +288,7 @@ class FeatureExtractor:
         )
         if bid_contrib or ask_contrib:
             self._ofi_events.append((ts, bid_contrib + ask_contrib))
-            self._prune_time_series(self._ofi_events, self._ofi_window, ts)
+            drop_older(self._ofi_events, self._ofi_window, ts)
             window_total = sum(value for _, value in self._ofi_events)
             self._ofi_abs_samples.append(ts, abs(window_total))
             self._ofi_abs_samples.prune(self._ofi_abs_window, ts)
@@ -350,14 +343,9 @@ class FeatureExtractor:
     def _ofi_value(self, now: datetime | None, depth: float) -> float:
         if now is None:
             return 0.0
-        self._prune_time_series(self._ofi_events, self._ofi_window, now)
+        drop_older(self._ofi_events, self._ofi_window, now)
         raw = sum(value for _, value in self._ofi_events)
-        ofi = raw / depth
-        if ofi > 1.0:
-            return 1.0
-        if ofi < -1.0:
-            return -1.0
-        return ofi
+        return min(max(raw / depth, -1.0), 1.0)
 
     def _ofi_depth(self, median_depth: float) -> float:
         """Typical displayed quantity at the best quotes, used to normalise OFI."""
@@ -409,16 +397,6 @@ class FeatureExtractor:
             return 0.0
         self._ofi_abs_samples.prune(self._ofi_abs_window, now)
         return min(self._ofi_abs_samples.percentile(percentile) / depth, 1.0)
-
-    def _prune_time_series(
-        self,
-        series: Deque[Tuple[datetime, float]],
-        horizon_seconds: float,
-        now: datetime,
-    ) -> None:
-        horizon = timedelta(seconds=horizon_seconds)
-        while series and now - series[0][0] > horizon:
-            series.popleft()
 
     def _extract_float(
         self, payload: dict[str, object], key: str, *, fallback_key: str | None = None

@@ -599,7 +599,7 @@ class AvellanedaStoikovV1:
     def metrics_snapshot(self) -> dict[str, Any]:
         return {
             "sigma_history": self.features.sigma_history(),
-            "volatility": {"sigma_last": self.features.sigma_last},
+            "volatility": {"sigma_last": self.features.sigma},
             "ttf_ms_by_delta": self.exposures.metrics_snapshot(),
             **self.inventory_mgr.metrics_snapshot(self.clock.now()),
             **self.router.metrics_snapshot(),
@@ -650,7 +650,7 @@ class AvellanedaStoikovV1:
         except (TypeError, ValueError):
             sigma_candidate = None
         if sigma_candidate is None or sigma_candidate <= 0.0:
-            sigma_candidate = max(self.features.sigma_last, 1e-6)
+            sigma_candidate = max(self.features.sigma, 1e-6)
         sigma_rel = max(sigma_candidate, 1e-6)
 
         sigma_abs = max(sigma_rel * mid, 1e-8)

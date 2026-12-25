@@ -105,13 +105,12 @@ class QuoteRouter:
         *,
         quotes: Iterable[QuoteCandidate],
         now: datetime,
-        mid: float | None,
+        mid: float,
         snapshot: FeatureSnapshot,
     ) -> None:
         desired: Dict[OrderSide, QuoteCandidate] = {q.side: q for q in quotes}
-        if mid is not None:
-            for active in list(self._active.values()):
-                self._exposures.observe(order_id=active.order.order_id, mid=mid)
+        for active in self._active.values():
+            self._exposures.observe(order_id=active.order.order_id, mid=mid)
         for side in (OrderSide.BUY, OrderSide.SELL):
             candidate = desired.get(side)
             state = self._active.get(side)
@@ -147,7 +146,7 @@ class QuoteRouter:
         self,
         candidate: QuoteCandidate,
         now: datetime,
-        mid: float | None,
+        mid: float,
         snapshot: FeatureSnapshot,
         *,
         is_replacement: bool,
@@ -183,7 +182,7 @@ class QuoteRouter:
             ev_bps=candidate.ev_bps,
         )
         self._active[candidate.side] = state
-        self._exposures.start(order=order, delta_ticks=candidate.delta_ticks, mid=mid)
+        self._exposures.start(order=order, mid=mid)
         self._last_replace_ts[candidate.side] = now
         if is_replacement:
             self._replace_attempts += 1
