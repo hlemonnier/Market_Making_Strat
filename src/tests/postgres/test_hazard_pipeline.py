@@ -34,9 +34,10 @@ def test_fit_then_evaluate_from_the_command_line(
     _store(recording)
 
     def run(mode: str) -> str:
-        window = ["--from", T0.isoformat(), "--to", (T0 + timedelta(seconds=235)).isoformat()]
+        start = T0.isoformat().replace("+00:00", "Z")
+        window = ["--from", start, "--to", (T0 + timedelta(seconds=235)).isoformat()]
         arguments = ["--symbol", SYMBOL, "--mode", mode, "--dt-ms", "200", *window]
-        arguments += ["--size-set", "small"]
+        arguments += ["--size-set", "small", "--deltas", "0,1,2,3"]
         result = CliRunner().invoke(run_hazard_offline.app, arguments)
         assert result.exit_code == 0, (result.output, result.exception)
         return result.output

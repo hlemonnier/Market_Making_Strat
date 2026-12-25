@@ -64,6 +64,9 @@ def test_samples_match_the_recorded_levels() -> None:
             ]
 
     assert len(dataset) == 151 * 2 * 4 * 2
+    assert {sample.side for sample in dataset.samples} == {OrderSide.BUY, OrderSide.SELL}
+    noon = dataset.samples[0]
+    assert (noon.tod_sin, noon.tod_cos) == pytest.approx((0.0, -1.0))
     for sample in dataset.samples[::7]:
         step = times.index(sample.ts)
         path = history[sample.side, sample.delta_ticks][step:]
@@ -126,5 +129,6 @@ def test_a_moving_market_keeps_its_levels() -> None:
     repo = MemoryRepository()
     record_market(repo, seconds=20)
     dataset = _build(repo, T0, 15, dt_ms=500)
+    assert len(dataset) == 31 * 2 * 4 * 2
     assert {sample.delta_ticks for sample in dataset.samples} == {0, 1, 2, 3}
     assert all(sample.queue_ahead > 0 for sample in dataset.samples)
