@@ -176,30 +176,14 @@ class InventoryManager:
 
         return self.inventory < 0 if side is OrderSide.BUY else self.inventory > 0
 
-    def metrics_snapshot(self, now: datetime | None = None) -> dict[str, float | str | None]:
-        ts = self._ensure_ts(now)
-        maker_share = self._maker_share_pct(ts)
-        tox_mean = self._toxicity_mean(ts)
-        cancels = self._cancels_per_min(ts)
-        kill_until = self._killswitched_until
-        killswitch_active = 1 if kill_until is not None and ts < kill_until else 0
-        kill_cooldown_s = None
-        if kill_until is not None:
-            kill_cooldown_s = max((kill_until - ts).total_seconds(), 0.0)
+    def metrics_snapshot(self, now: datetime) -> dict[str, float | None]:
         return {
-            "inventory": self.inventory,
-            "cash": self.cash,
-            "maker_share_pct_5m": maker_share,
-            "toxic_bps_500ms_mean": tox_mean,
+            "maker_share_pct_5m": self._maker_share_pct(now),
             "toxic_bps_500ms_session_mean": (
                 self._session_toxicity / self._session_toxicity_count
                 if self._session_toxicity_count
                 else None
             ),
-            "cancels_per_min": float(cancels),
-            "killswitch_active": killswitch_active,
-            "killswitch_reason": self._kill_reason,
-            "killswitch_cooldown_s": kill_cooldown_s,
         }
 
     # ------------------------------------------------------------------

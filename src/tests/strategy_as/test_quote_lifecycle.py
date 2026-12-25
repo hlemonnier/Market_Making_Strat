@@ -86,14 +86,13 @@ def _quote(price: float) -> Any:
         price=price,
         quantity=0.01,
         delta_ticks=100,
-        metadata={"ev_bps_est": 1.0},
+        ev_bps=1.0,
     )
 
 
-async def _step(router: Any, price: float, mid: float, ms: int, ofi: float = 0.0) -> None:
+async def _step(router: Any, price: float, mid: float, ms: int) -> None:
     now = T0 + timedelta(milliseconds=ms)
-    snapshot = feature_snapshot(mid, ofi_0p5=ofi)
-    await router.process(quotes=[_quote(price)], now=now, mid=mid, snapshot=snapshot)
+    await router.process(quotes=[_quote(price)], now=now, mid=mid, snapshot=feature_snapshot(mid))
 
 
 @pytest.mark.asyncio
@@ -126,8 +125,13 @@ async def test_only_flow_against_the_quote_raises_its_score() -> None:
     await _step(router, 99.0, 100.0, 0)
     terms = []
     for ofi in (-0.6, 0.6):
-        await _step(router, 99.0, 100.0, 120, ofi)
-        terms.append(router.active_quote(OrderSide.BUY).score_breakdown["ofi"])
+        _, breakdown = router._compute_score(
+            state=router.active_quote(OrderSide.BUY),
+            candidate=_quote(99.0),
+            snapshot=feature_snapshot(100.0, ofi_0p5=ofi),
+            now=T0,
+        )
+        terms.append(breakdown["ofi"])
     assert terms == [0.6, 0.0]
 
 

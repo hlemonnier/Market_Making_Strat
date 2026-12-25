@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Dict, Iterable, Optional
 
@@ -19,22 +19,6 @@ from .quoting import QuoteCandidate
 LOGGER = logging.getLogger(__name__)
 
 
-def _extract_ev(metadata: dict[str, float | str] | None) -> float | None:
-    if not metadata:
-        return None
-    value = metadata.get("ev_bps_est")
-    try:
-        return float(value) if value is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _mean_or_none(values: list[float]) -> float | None:
-    if not values:
-        return None
-    return sum(values) / len(values)
-
-
 @dataclass
 class ActiveQuote:
     order: Order
@@ -42,9 +26,7 @@ class ActiveQuote:
     quantity: float
     ts_created: datetime
     delta_ticks: int
-    score: float = 0.0
-    score_breakdown: dict[str, float] | None = None
-    ev_bps: float | None = None
+    ev_bps: float
 
 
 class QuoteRouter:
@@ -59,8 +41,8 @@ class QuoteRouter:
         tick_size: float,
         exposures,
         inventory_manager,
+        replace_config: ReplaceConfig,
         run_id: str | None = None,
-        replace_config: ReplaceConfig | None = None,
         ev_replace_threshold_bps: float = 0.1,
         replace_cooldown_ms: float = 0.0,
         clock: Clock | None = None,
@@ -86,8 +68,6 @@ class QuoteRouter:
         self._replace_cooldown = max(replace_cooldown_ms, 0.0) / 1000.0
         self._last_replace_ts: Dict[OrderSide, datetime] = {}
         self._last_reject_ts: Dict[OrderSide, datetime] = {}
-        self._ev_submissions: list[float] = []
-        self._ev_fills: list[float] = []
 
     async def on_order_update(self, order: Order) -> None:
         requested = self._cancelling.get(order.order_id)
@@ -113,8 +93,6 @@ class QuoteRouter:
         if order.status is OrderStatus.FILLED:
             if order.order_id in self._replacement_ids:
                 self._replace_filled += 1
-            if state.ev_bps is not None:
-                self._ev_fills.append(state.ev_bps)
         self._replacement_ids.discard(order.order_id)
         if order.status is OrderStatus.REJECTED:
             self._last_reject_ts[order.side] = ts
@@ -148,29 +126,12 @@ class QuoteRouter:
             score, breakdown = self._compute_score(
                 state=state, candidate=candidate, snapshot=snapshot, now=now
             )
-            state.score = score
-            state.score_breakdown = breakdown
             if self._should_replace(
                 score=score, breakdown=breakdown, state=state, now=now, candidate=candidate
             ):
-                self._log_replace(
-                    state=state,
-                    candidate=candidate,
-                    snapshot=snapshot,
-                    score=score,
-                    reason="score_replace",
-                )
                 self._last_replace_ts[state.order.side] = now
                 await self._cancel(state, reason="score_replace")
-                await self._submit(
-                    candidate,
-                    now,
-                    mid,
-                    snapshot,
-                    is_replacement=True,
-                    score=score,
-                    breakdown=breakdown,
-                )
+                await self._submit(candidate, now, mid, snapshot, is_replacement=True)
             elif self._candidate_differs(state=state, candidate=candidate):
                 self._replaces_saved += 1
 
@@ -190,8 +151,6 @@ class QuoteRouter:
         snapshot: FeatureSnapshot,
         *,
         is_replacement: bool,
-        score: float = 0.0,
-        breakdown: dict[str, float] | None = None,
     ) -> None:
         price = self._apply_anti_cross(candidate, snapshot)
         if price != candidate.price:
@@ -201,14 +160,8 @@ class QuoteRouter:
                 candidate.price,
                 price,
             )
-            candidate = QuoteCandidate(
-                side=candidate.side,
-                price=price,
-                quantity=candidate.quantity,
-                delta_ticks=self._delta_ticks(candidate.side, price, mid),
-                reservation=candidate.reservation,
-                half_spread=candidate.half_spread,
-                metadata=candidate.metadata,
+            candidate = replace(
+                candidate, price=price, delta_ticks=self._delta_ticks(candidate.side, price, mid)
             )
         client_id = f"AS-{candidate.side.name}-{int(now.timestamp() * 1000)}"
         order = self.order_manager.create(
@@ -227,9 +180,7 @@ class QuoteRouter:
             quantity=candidate.quantity,
             ts_created=now,
             delta_ticks=candidate.delta_ticks,
-            score=score,
-            score_breakdown=breakdown,
-            ev_bps=_extract_ev(candidate.metadata),
+            ev_bps=candidate.ev_bps,
         )
         self._active[candidate.side] = state
         self._exposures.start(order=order, delta_ticks=candidate.delta_ticks, mid=mid)
@@ -237,8 +188,6 @@ class QuoteRouter:
         if is_replacement:
             self._replace_attempts += 1
             self._replacement_ids.add(order.order_id)
-        if state.ev_bps is not None:
-            self._ev_submissions.append(state.ev_bps)
         await self.bus.publish("orders_in", order)
 
     def _apply_anti_cross(self, candidate: QuoteCandidate, snapshot: FeatureSnapshot) -> float:
@@ -286,21 +235,14 @@ class QuoteRouter:
     def active_quote(self, side: OrderSide) -> Optional[ActiveQuote]:
         return self._active.get(side)
 
-    def metrics_snapshot(self) -> dict[str, float | int | list[float] | None]:
-        ev_place = _mean_or_none(self._ev_submissions)
-        ev_fill = _mean_or_none(self._ev_fills)
+    def metrics_snapshot(self) -> dict[str, int | list[float]]:
         return {
             "orders_replaced": self._replace_attempts,
             "orders_replaced_filled": self._replace_filled,
             "replaces_saved": self._replaces_saved,
-            "ev_bps_place_mean": ev_place,
-            "ev_bps_fill_mean": ev_fill,
             "cancel_latency_ms": list(self._cancel_latency_ms),
         }
 
-    # ------------------------------------------------------------------
-    # Obsolescence scoring
-    # ------------------------------------------------------------------
     def _compute_score(
         self,
         *,
@@ -309,10 +251,6 @@ class QuoteRouter:
         snapshot: FeatureSnapshot,
         now: datetime,
     ) -> tuple[float, dict[str, float]]:
-        cfg = self._replace_config
-        if cfg is None:
-            return 1.0, {}
-
         drift = 0.0
         if snapshot.mid is not None and snapshot.prev_mid is not None and self.tick_size > 0:
             drift = min(abs(snapshot.mid - snapshot.prev_mid) / self.tick_size, 1.0)
@@ -344,7 +282,7 @@ class QuoteRouter:
         elapsed_ms = max((now - state.ts_created).total_seconds() * 1000.0, 0.0)
         ttl_term = min(elapsed_ms / max(self.ttl_ms, 1.0), 1.0)
 
-        weights = cfg.weights
+        weights = self._replace_config.weights
         score = (
             weights.drift * drift
             + weights.ofi * ofi
@@ -374,8 +312,6 @@ class QuoteRouter:
         candidate: QuoteCandidate,
     ) -> bool:
         cfg = self._replace_config
-        if cfg is None:
-            return True
         if score < cfg.theta:
             return False
         if breakdown["approach"] >= cfg.theta:
@@ -387,12 +323,7 @@ class QuoteRouter:
             return True
         if self._ev_replace_threshold_bps <= 0:
             return True
-        current_ev = state.ev_bps
-        candidate_ev = _extract_ev(candidate.metadata)
-        if current_ev is None or candidate_ev is None:
-            return True
-        improvement = candidate_ev - current_ev
-        if improvement < self._ev_replace_threshold_bps:
+        if candidate.ev_bps - state.ev_bps < self._ev_replace_threshold_bps:
             return False
         if self._replace_cooldown <= 0:
             return True
@@ -410,40 +341,6 @@ class QuoteRouter:
         if candidate.delta_ticks != state.delta_ticks:
             return True
         return False
-
-    def _log_replace(
-        self,
-        *,
-        state: ActiveQuote,
-        candidate: QuoteCandidate,
-        snapshot: FeatureSnapshot,
-        score: float,
-        reason: str,
-    ) -> None:
-        if not LOGGER.isEnabledFor(logging.INFO):
-            return
-
-        def _fmt(value: float | None) -> str:
-            if value is None:
-                return "NA"
-            return f"{value:.6f}"
-
-        LOGGER.info(
-            "quote_replace side=%s reason=%s score=%.3f ev=%.3f S=%s r=%s delta_star=%s price=%s size=%s q=%s sigma=%s bid=%s ask=%s",
-            candidate.side.name,
-            reason,
-            score,
-            _fmt(_extract_ev(candidate.metadata)),
-            _fmt(snapshot.mid),
-            _fmt(candidate.reservation),
-            _fmt(candidate.half_spread),
-            _fmt(candidate.price),
-            _fmt(candidate.quantity),
-            _fmt(self._inventory.inventory),
-            _fmt(snapshot.sigma),
-            _fmt(snapshot.bid),
-            _fmt(snapshot.ask),
-        )
 
 
 __all__ = ["QuoteRouter", "ActiveQuote"]

@@ -22,8 +22,6 @@ micro:
 hazard:
   A: 5.0
   k: 0.2  # per USD: the fill rate falls by 1/e every 5 USD away from the mid
-  rho_min: 1.0e-6
-  rho_max: 1.0e3
   kpi_enabled: false
 vol:  # per square root of a second: 1.0e-4 is 1 bps
   ewma_half_life_s: 60
@@ -41,8 +39,6 @@ ev:
   place_min_bps: 0.1  # after the maker fee
   replace_improve_bps: 0.1
   replace_cooldown_ms: 500  # also the wait after the venue refuses a quote
-deterministic:
-  enable: true
 autocal:
   enable: true
   interval_s: 900
@@ -88,6 +84,3 @@ v15:
     lookback_ms: 200
     max_shift_ticks: 1
     place_latency_ms: 120
-  pegging:
-    mode: none
-    min_spread_ticks: 1

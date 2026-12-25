@@ -63,8 +63,6 @@ def test_toxicity_bps_signs_follow_quote_side() -> None:
             side=OrderSide.BUY,
             price=100.0,
             mid_at_fill=100.0,
-            order_id="1",
-            quantity=0.01,
         )
     )
     controller._pending_toxicity.append(
@@ -74,8 +72,6 @@ def test_toxicity_bps_signs_follow_quote_side() -> None:
             side=OrderSide.SELL,
             price=101.0,
             mid_at_fill=None,
-            order_id="2",
-            quantity=0.01,
         )
     )
 
@@ -84,8 +80,8 @@ def test_toxicity_bps_signs_follow_quote_side() -> None:
     assert samples[0] == pytest.approx(100.0)
     assert samples[1] == pytest.approx(-100.0)
 
-    metrics = controller.inventory_mgr.metrics_snapshot(now=ts_eval_sell + timedelta(seconds=1))
-    assert metrics["toxic_bps_500ms_mean"] == pytest.approx(0.0)
+    toxicity = controller.inventory_mgr._toxicity_mean(ts_eval_sell + timedelta(seconds=1))
+    assert toxicity == pytest.approx(0.0)
 
 
 def test_the_report_finds_the_session_toxicity() -> None:

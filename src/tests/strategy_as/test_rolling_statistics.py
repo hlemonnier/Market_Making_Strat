@@ -125,10 +125,10 @@ def test_mean_toxicity_matches_its_samples() -> None:
             manager.record_toxicity(*samples[-1])
         recent = _recent(samples, now, 300.0, len(samples))
         expected = mean(recent) if recent else None
-        assert manager.metrics_snapshot(now)["toxic_bps_500ms_mean"] == expected
+        assert manager._toxicity_mean(now) == expected
     manager.reset()
     manager.record_toxicity(now, 0.1)
-    assert manager.metrics_snapshot(now)["toxic_bps_500ms_mean"] == 0.1
+    assert manager._toxicity_mean(now) == 0.1
 
 
 @pytest.mark.parametrize("seconds", [-1, 0, 5, 10, 11])

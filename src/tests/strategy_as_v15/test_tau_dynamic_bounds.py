@@ -33,8 +33,6 @@ def _make_controller(ttl_ms: float = 5000.0, inventory: float = 0.0) -> Any:
     ctrl.inventory_mgr = SimpleNamespace(inventory=inventory, qmax=0.1)
     ctrl.tau = 2.0
     ctrl.ttl_ms = ttl_ms
-    ctrl.config = {}
-    ctrl._tau_effective = ctrl.tau
     return ctrl
 
 
@@ -43,7 +41,6 @@ def test_tau_scales_with_sigma_and_inventory() -> None:
     snap_base = feature_snapshot(sigma=0.01, sigma_p50=0.01)
     tau_base = controller._compute_tau(snapshot=snap_base)
     assert tau_base == pytest.approx(2.0)
-    assert controller.config["params"]["tau_effective"] == pytest.approx(tau_base)
 
     snap_high_sigma = feature_snapshot(sigma=0.04, sigma_p50=0.01)
     tau_high_sigma = controller._compute_tau(snapshot=snap_high_sigma)

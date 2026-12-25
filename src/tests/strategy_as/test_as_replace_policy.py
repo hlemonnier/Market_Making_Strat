@@ -83,7 +83,9 @@ async def test_router_replaces_on_tick_difference() -> None:
     assert placed is not None
 
     # Move price by more than one tick -> trigger cancel & new order
-    updated = QuoteCandidate(side=OrderSide.BUY, price=100.03, quantity=0.01, delta_ticks=1)
+    updated = QuoteCandidate(
+        side=OrderSide.BUY, price=100.03, quantity=0.01, delta_ticks=1, ev_bps=1.0
+    )
     replace_now = now + timedelta(milliseconds=600)
     reactive_snapshot = feature_snapshot(100.05, prev_mid=99.90, sigma=0.012, ofi_0p5=1.0)
     await router.process(quotes=[updated], now=replace_now, mid=100.05, snapshot=reactive_snapshot)

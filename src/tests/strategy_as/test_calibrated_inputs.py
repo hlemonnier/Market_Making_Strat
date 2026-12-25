@@ -24,15 +24,7 @@ from core.eventbus import EventBus
 from core.types import OrderSide
 from core.volatility import SampledVolatility
 from simulator.rules import PaperRules
-from tests.offline_market import (
-    SYMBOL,
-    T0,
-    VENUE,
-    MemoryRepository,
-    Settings,
-    bbo,
-    without_hazard_fit,
-)
+from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository, Settings, bbo
 
 controller_mod = importlib.import_module("strategy.as.controller")
 quoting = importlib.import_module("strategy.as.quoting")
@@ -82,12 +74,10 @@ def _params(minutes: float, sigma: float) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_calibration_moves_the_price_by_its_target_at_qmax(monkeypatch) -> None:
-    without_hazard_fit(monkeypatch)
+async def test_calibration_moves_the_price_by_its_target_at_qmax() -> None:
     repo = MemoryRepository()
     repo.params = [_params(-5, 1e-4), _params(60, 5e-3)]  # The second one is from the future.
     controller = _controller(repo)
-    await controller.bootstrap()
     default_gamma = controller.gamma
     await controller.clock.advance(T0)
     await controller._step()
@@ -115,7 +105,6 @@ async def test_calibration_moves_the_price_by_its_target_at_qmax(monkeypatch) ->
 
 @pytest.mark.asyncio
 async def test_quotes_follow_a_move_during_the_parameter_query(monkeypatch) -> None:
-    without_hazard_fit(monkeypatch)
     repo = MemoryRepository()
     controller = _controller(repo)
 
@@ -131,8 +120,7 @@ async def test_quotes_follow_a_move_during_the_parameter_query(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_ev_gate_counts_the_fee_but_lets_a_position_close(monkeypatch) -> None:
-    without_hazard_fit(monkeypatch)
+async def test_ev_gate_counts_the_fee_but_lets_a_position_close() -> None:
     # Half of 1 bps is captured per fill, and 0.2 bps goes to the fee.
     for threshold, quoted in ((0.29, {"BUY", "SELL"}), (0.31, set())):
         controller = _controller(

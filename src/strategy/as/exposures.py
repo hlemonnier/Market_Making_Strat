@@ -110,8 +110,6 @@ class ExposureLogger:
             "fills_cnt": state.fills_cnt,
             "fills_qty": state.fills_qty,
             "spread_avg": spread_avg,
-            "ofi_avg": None,
-            "imbalance_avg": None,
             "run_id": self._run_id,
         }
         if self.repo is not None:
