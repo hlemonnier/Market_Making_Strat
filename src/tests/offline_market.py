@@ -17,6 +17,7 @@ from uuid import UUID
 
 import pytest
 
+from calibration.dataset_builder import HazardDataset, HazardDatasetBuilder
 from core.config import Settings
 from core.eventbus import EventBus
 from core.types import EventType, Fill, MarketDataEvent, Order, OrderSide, OrderStatus, OrderType
@@ -32,9 +33,6 @@ Levels = Sequence[tuple[float, float]]
 Row = Mapping[str, Any]
 
 
-# ---------------------------------------------------------------------------
-# Events
-# ---------------------------------------------------------------------------
 def _event(kind: EventType, ts: datetime, payload: dict[str, object]) -> MarketDataEvent:
     return MarketDataEvent(type=kind, symbol=SYMBOL, venue=VENUE, ts_event=ts, payload=payload)
 
@@ -131,9 +129,6 @@ def feature_snapshot(mid: float = 100.0, **overrides: Any) -> Any:
     return features.FeatureSnapshot(**(values | overrides))
 
 
-# ---------------------------------------------------------------------------
-# Engine sessions driven only through the bus
-# ---------------------------------------------------------------------------
 class FakeBinanceRest:
     """Return scripted depth snapshots. Exceptions in the script are raised."""
 
@@ -145,7 +140,6 @@ class FakeBinanceRest:
         return self
 
     async def get_depth_snapshot(self, *, limit: int = 5000) -> Mapping[str, Any]:
-        _ = limit
         step = self._script[min(self.calls, len(self._script) - 1)]
         self.calls += 1
         if isinstance(step, Exception):
@@ -231,9 +225,6 @@ async def engine_session(
         await asyncio.gather(session.task, return_exceptions=True)
 
 
-# ---------------------------------------------------------------------------
-# Storage
-# ---------------------------------------------------------------------------
 def _within(ts: datetime, start: datetime | None, end: datetime | None) -> bool:
     return (start is None or ts >= start) and (end is None or ts <= end)
 
@@ -385,9 +376,6 @@ class MemoryRepository:
         return self.runs.get(UUID(str(run_uuid)))
 
 
-# ---------------------------------------------------------------------------
-# A recorded market
-# ---------------------------------------------------------------------------
 def record_market(
     repo: MemoryRepository,
     *,
@@ -452,6 +440,25 @@ def record_market(
             }
         )
     return update_id
+
+
+async def build_dataset(
+    repo: MemoryRepository,
+    start: datetime,
+    seconds: float,
+    *,
+    dt_ms: int,
+    deltas: Sequence[int] = (0, 1, 2, 3),
+    sizes: Sequence[float] = (0.2,),
+) -> HazardDataset:
+    builder = HazardDatasetBuilder(
+        settings=Settings.load(VENUE, symbol=SYMBOL),
+        repo=repo,  # type: ignore[arg-type]
+        dt_ms=dt_ms,
+        deltas=deltas,
+        size_profiles={str(size): size for size in sizes},
+    )
+    return await builder.build(SYMBOL, start=start, end=start + timedelta(seconds=seconds))
 
 
 def without_hazard_fit(monkeypatch: pytest.MonkeyPatch) -> None:

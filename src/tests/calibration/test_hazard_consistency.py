@@ -12,25 +12,22 @@ from datetime import timedelta
 
 import pytest
 
-from calibration.dataset_builder import HazardDatasetBuilder
 from calibration.hazard_fit import HazardFitter
 from core.config import Settings
 from core.types import OrderSide
 from simulator.book import OrderBook
 from simulator.queue_model.hazard import HazardQueueModel
-from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository, make_order, record_market
+from tests.offline_market import (
+    SYMBOL,
+    T0,
+    VENUE,
+    MemoryRepository,
+    build_dataset,
+    make_order,
+    record_market,
+)
 
 DT_MS = 100
-
-
-def _builder(repo: MemoryRepository, settings: Settings) -> HazardDatasetBuilder:
-    return HazardDatasetBuilder(
-        settings=settings,
-        repo=repo,  # type: ignore[arg-type]
-        dt_ms=DT_MS,
-        deltas=[0, 2],
-        size_profiles={"small": 0.2},
-    )
 
 
 @pytest.mark.asyncio
@@ -38,8 +35,7 @@ async def test_calibration_window_may_start_long_after_the_snapshot() -> None:
     repo = MemoryRepository()
     record_market(repo, seconds=30)
     start = T0 + timedelta(seconds=20)
-    builder = _builder(repo, Settings.load(VENUE, symbol=SYMBOL))
-    dataset = await builder.build(SYMBOL, start=start, end=start + timedelta(seconds=5))
+    dataset = await build_dataset(repo, start, 5, dt_ms=DT_MS, deltas=[0, 2])
     assert dataset.samples[0].ts == start
     assert dataset.samples[0].spread_ticks == pytest.approx(2.0)
 
@@ -49,7 +45,7 @@ async def test_training_and_engine_features_match() -> None:
     repo = MemoryRepository()
     record_market(repo, seconds=30)
     settings = Settings.load(VENUE, symbol=SYMBOL)
-    dataset = await _builder(repo, settings).build(SYMBOL, start=T0, end=T0 + timedelta(seconds=20))
+    dataset = await build_dataset(repo, T0, 20, dt_ms=DT_MS, deltas=[0, 2])
 
     model = HazardQueueModel(
         tick_size=0.01,

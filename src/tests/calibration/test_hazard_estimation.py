@@ -13,13 +13,13 @@ from __future__ import annotations
 import asyncio
 import importlib
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import timedelta
+from statistics import fmean
 from typing import Any
 
 import pytest
 import typer
 
-from calibration.dataset_builder import HazardDataset, HazardDatasetBuilder
 from calibration.hazard_eval import HazardEvaluator
 from calibration.hazard_fit import HazardFitResult, HazardFitter
 from core.config import Settings
@@ -30,6 +30,7 @@ from tests.offline_market import (
     VENUE,
     FakeBinanceRest,
     MemoryRepository,
+    build_dataset,
     engine_session,
     record_queue_market,
     rest_snapshot,
@@ -39,44 +40,26 @@ run_hazard_offline = importlib.import_module("scripts.run_hazard_offline")
 BUSY_AT_THE_FRONT = (0.3, 0.15, 0.08, 0.04)
 
 
-def _dataset(repo: MemoryRepository, start: datetime, seconds: float) -> HazardDataset:
-    builder = HazardDatasetBuilder(
-        settings=Settings.load(VENUE, symbol=SYMBOL),
-        repo=repo,  # type: ignore[arg-type]
-        dt_ms=200,
-        deltas=[0, 1, 2, 3],
-        size_profiles={"small": 0.2},
-    )
-    end = start + timedelta(seconds=seconds)
-    return asyncio.run(builder.build(SYMBOL, start=start, end=end))
-
-
-def _mean(values: list[float]) -> float:
-    return sum(values) / len(values)
-
-
 def test_predicted_rates_match_bursty_depletion() -> None:
     repo = MemoryRepository()
     record_queue_market(repo, activity=BUSY_AT_THE_FRONT, seconds=240)
-    dataset = _dataset(repo, T0, 235)
-    idle = _mean([float(s.delta_qty_total == 0) for s in dataset.samples])
+    dataset = asyncio.run(build_dataset(repo, T0, 235, dt_ms=200))
+    idle = fmean(s.delta_qty_total == 0 for s in dataset.samples)
     assert idle > 0.5
 
     fit = HazardFitter(rho_min=1e-6, rho_max=1e3).fit(dataset)
     evaluator = HazardEvaluator(fit)
     for delta in (0, 1, 2, 3):
         group = [s for s in dataset.samples if s.delta_ticks == delta]
-        observed = _mean([s.delta_qty_total / s.window_s for s in group])
-        predicted = _mean([evaluator._predict_rates(s)["total"] for s in group])
+        observed = fmean(s.delta_qty_total / s.window_s for s in group)
+        predicted = fmean(evaluator._predict_rates(s)["total"] for s in group)
         assert predicted == pytest.approx(observed, rel=0.25), delta
     # Only the front of the queue trades in this market.
     shares = {
-        delta: _mean(
-            [
-                evaluator._predict_rates(s)["mo"] / evaluator._predict_rates(s)["total"]
-                for s in dataset.samples
-                if s.delta_ticks == delta
-            ]
+        delta: fmean(
+            evaluator._predict_rates(s)["mo"] / evaluator._predict_rates(s)["total"]
+            for s in dataset.samples
+            if s.delta_ticks == delta
         )
         for delta in (0, 3)
     }
@@ -86,7 +69,7 @@ def test_predicted_rates_match_bursty_depletion() -> None:
 def test_daily_cycle_needs_a_full_day() -> None:
     repo = MemoryRepository()
     record_queue_market(repo, activity=BUSY_AT_THE_FRONT, seconds=60)
-    dataset = _dataset(repo, T0, 55)
+    dataset = asyncio.run(build_dataset(repo, T0, 55, dt_ms=200))
     fitter = HazardFitter(rho_min=1e-6, rho_max=1e3)
 
     def cycle(fit: HazardFitResult) -> list[float]:
@@ -108,7 +91,7 @@ def test_daily_cycle_needs_a_full_day() -> None:
 def test_reported_time_error_is_capped_on_both_sides() -> None:
     repo = MemoryRepository()
     record_queue_market(repo, activity=BUSY_AT_THE_FRONT, seconds=60)
-    dataset = _dataset(repo, T0, 55)
+    dataset = asyncio.run(build_dataset(repo, T0, 55, dt_ms=200))
     never = HazardFitResult(
         feature_names=("bias",),
         beta_total=(-50.0,),
@@ -130,8 +113,7 @@ class _Persistence:
         return len(self.fits)
 
 
-def _calibrate(repo: MemoryRepository, seconds: float) -> _Persistence:
-    persistence = _Persistence()
+def _calibrate(repo: MemoryRepository, persistence: _Persistence, seconds: float) -> None:
     asyncio.run(
         run_hazard_offline.run_pipeline(
             settings=Settings.load(VENUE, symbol=SYMBOL),
@@ -146,14 +128,14 @@ def _calibrate(repo: MemoryRepository, seconds: float) -> _Persistence:
             mode="fit",
         )
     )
-    return persistence
 
 
 def test_only_a_fit_that_wins_out_of_sample_is_stored(capsys) -> None:
     steady = MemoryRepository()
     record_queue_market(steady, activity=BUSY_AT_THE_FRONT, seconds=240)
-    stored = _calibrate(steady, 235).fits
-    assert len(stored) == 1 and stored[0].validated
+    persistence = _Persistence()
+    _calibrate(steady, persistence, 235)
+    assert [fit.validated for fit in persistence.fits] == [True]
     assert "configured" in capsys.readouterr().out
 
     # The last part of the window behaves in the opposite way to the part used to fit.
@@ -169,7 +151,7 @@ def test_only_a_fit_that_wins_out_of_sample_is_stored(capsys) -> None:
     )
     persistence = _Persistence()
     with pytest.raises(typer.Exit) as refused:
-        persistence = _calibrate(changed, 235)
+        _calibrate(changed, persistence, 235)
     assert refused.value.exit_code == 1
     assert persistence.fits == []
     assert "not stored" in capsys.readouterr().out
