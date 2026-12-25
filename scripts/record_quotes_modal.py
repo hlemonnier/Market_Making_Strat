@@ -3,8 +3,9 @@
 Modal, in Europe, because Binance refuses servers in the United States. It reads public market data:
 no account, no key, no order. ``docs/research/solusdc_live_test.md`` says what the data is for.
 
-Every hour starts its own run one minute early, so two runs overlap and a failed hour does not stop
-the next one. After the end, runs return at once. Needs ``pip install modal``.
+Every hour has its own run, so a failed hour does not stop the next one. It starts five minutes early,
+because Modal sometimes starts a scheduled run more than a minute late. After the end, runs return at
+once. Needs ``pip install modal``.
 
     modal deploy scripts/record_quotes_modal.py          start, on schedule
     modal run scripts/record_quotes_modal.py::status     what is recorded, hour by hour
@@ -22,7 +23,8 @@ NAME = "solusdc-quotes"
 SYMBOLS = ("SOLUSDC", "SOLUSDT")
 END = datetime(2027, 1, 25, 0, 5, tzinfo=timezone.utc).timestamp()
 HOUR = 3_600
-OVERLAP_SECONDS = 5
+EARLY_SECONDS = 360  # one minute more than the schedule asks for, for clocks that differ
+OVERLAP_SECONDS = 60
 MODULE = Path(__file__).resolve().parents[1] / "src/data/binance/live_quotes.py"
 
 app = modal.App(NAME)
@@ -33,9 +35,9 @@ volume = modal.Volume.from_name(NAME, create_if_missing=True)
 
 
 def run_end(now: float) -> float:
-    """The end of the hour, or of the next one for a run that starts in the last two minutes."""
+    """The end of the hour, or of the next one for a run that starts just before it."""
 
-    return min((now + 120) // HOUR * HOUR + HOUR + OVERLAP_SECONDS, END)
+    return min((now + EARLY_SECONDS) // HOUR * HOUR + HOUR + OVERLAP_SECONDS, END)
 
 
 @app.function(
@@ -44,7 +46,7 @@ def run_end(now: float) -> float:
     cpu=0.125,
     memory=256,
     volumes={"/data": volume},
-    schedule=modal.Cron("59 * * * *"),
+    schedule=modal.Cron("55 * * * *"),
     timeout=2 * HOUR,
     retries=modal.Retries(max_retries=10, initial_delay=1.0, backoff_coefficient=2.0),
 )
