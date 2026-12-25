@@ -106,7 +106,8 @@ def test_realized_pnl_is_the_profit_of_closed_quantity(
     assert pnl["pnl_realized"] + pnl["pnl_unrealized_bidask"] == pytest.approx(
         pnl["pnl_net_bidask"]
     )
-    assert _build_timeseries(rows)["realized"][-1] == pytest.approx(realized)
+    # The report puts fills in order of time.
+    assert _build_timeseries(rows[::-1])["realized"][-1] == pytest.approx(realized)
 
 
 def test_cli_shows_a_zero_unrealized_pnl(capsys: pytest.CaptureFixture[str]) -> None:
