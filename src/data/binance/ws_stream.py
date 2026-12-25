@@ -87,18 +87,16 @@ class BinanceWebSocketStream:
         if not ws_verify_ssl:
             self._ssl_context.check_hostname = False
             self._ssl_context.verify_mode = ssl.CERT_NONE
-        symbol_map = venue_cfg.get("symbol_map", {})
-        self._ws_symbols = [symbol_map.get(symbol, symbol.lower()) for symbol in self.symbols]
+        self._ws_symbols = [symbol.lower() for symbol in self.symbols]
         self._streams = self._build_streams()
 
         rest_cfg = venue_cfg.get("rest", {"enabled": True})
-        self._use_rest = bool(rest_cfg.get("enabled", True))
-        depth_cfg = rest_cfg.get("depth_snapshot", {}) if isinstance(rest_cfg, dict) else {}
+        depth_cfg = rest_cfg.get("depth_snapshot", {})
         self._rest_depth_enabled = bool(depth_cfg.get("enabled", False))
-        self._rest_depth_limit = int(depth_cfg.get("limit", 0) or 0)
+        self._rest_depth_limit = int(depth_cfg.get("limit") or 0) or 5000
         self._rest_client: httpx.AsyncClient | None = None
         self._filters_loaded = False
-        if self._use_rest:
+        if rest_cfg.get("enabled", True):
             base_url = rest_cfg.get(
                 "base_url", venue_cfg.get("api_base", "https://api.binance.com")
             )
@@ -122,7 +120,7 @@ class BinanceWebSocketStream:
         Call this before creating an engine or a strategy: both read the limits once.
         """
 
-        if self._filters_loaded or not self._use_rest or self._rest_client is None:
+        if self._filters_loaded or self._rest_client is None:
             return
         self._filters_loaded = True
         if self.settings.symbol.upper() not in self.symbols:
@@ -146,9 +144,7 @@ class BinanceWebSocketStream:
 
         for symbol in self.symbols:
             try:
-                snapshot = await self._fetch_depth_snapshot(
-                    symbol, limit=self._rest_depth_limit or 5000
-                )
+                snapshot = await self._fetch_depth_snapshot(symbol, limit=self._rest_depth_limit)
             except httpx.HTTPError as exc:  # pragma: no cover - operational log
                 LOGGER.warning("Failed to fetch depth snapshot for %s: %s", symbol, exc)
                 continue
@@ -163,22 +159,11 @@ class BinanceWebSocketStream:
             }
             await self.repo.insert_snapshot(record)
 
-            message = {
-                "kind": "L2_SNAPSHOT",
-                "symbol": symbol,
-                "ts": _isoformat(ts_snapshot),
-                "last_update_id": snapshot.get("lastUpdateId"),
-                "bids": snapshot.get("bids", []),
-                "asks": snapshot.get("asks", []),
-            }
-            await self.bus.publish(f"md.depth.snapshot.{symbol}", message)
-
             event = MarketDataEvent(
                 type=EventType.DEPTH_SNAPSHOT,
                 symbol=symbol,
                 venue=self.settings.venue_key,
                 ts_event=ts_snapshot,
-                ts_ingest=ts_snapshot,
                 payload={
                     "last_update_id": snapshot.get("lastUpdateId"),
                     "bids": [[float(px), float(qty)] for px, qty in snapshot.get("bids", [])],
@@ -213,7 +198,7 @@ class BinanceWebSocketStream:
                 finally:
                     await self._close_connection()
         finally:
-            await self._flush_batches(force=True)
+            await self._flush_batches()
             if self._flush_task:
                 self._flush_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -233,14 +218,11 @@ class BinanceWebSocketStream:
         except asyncio.CancelledError:  # pragma: no cover - cooperative shutdown
             return
 
-    async def _flush_batches(self, *, force: bool = False) -> None:
+    async def _flush_batches(self) -> None:
         if self.repo is None:
             self._depth_buffer.clear()
             self._bbo_buffer.clear()
             self._trade_buffer.clear()
-            return
-
-        if not (self._depth_buffer or self._bbo_buffer or self._trade_buffer):
             return
 
         depth_batch, self._depth_buffer = self._depth_buffer, []
@@ -327,17 +309,6 @@ class BinanceWebSocketStream:
         if len(self._depth_buffer) >= self._batch_size:
             await self._flush_batches()
 
-        message = {
-            "kind": "L2_DIFF",
-            "symbol": model.symbol.upper(),
-            "ts": _isoformat(ts_event),
-            "u_from": model.first_update_id,
-            "u_to": model.final_update_id,
-            "bids": model.bids,
-            "asks": model.asks,
-        }
-        await self.bus.publish(f"md.depth.diff.{model.symbol.upper()}", message)
-
     async def _handle_trade(self, payload: dict[str, Any]) -> None:
         model: TradePayload | AggTradePayload
         if payload.get("e") == "aggTrade":
@@ -366,17 +337,6 @@ class BinanceWebSocketStream:
         self._trade_buffer.append(record)
         if len(self._trade_buffer) >= self._batch_size:
             await self._flush_batches()
-
-        message = {
-            "kind": "TRADE",
-            "symbol": model.symbol.upper(),
-            "ts": _isoformat(ts_event),
-            "px": str(price),
-            "sz": str(qty),
-            "aggressor": aggressor,
-            "trade_id": trade_id,
-        }
-        await self.bus.publish(f"md.trade.{model.symbol.upper()}", message)
 
     async def _handle_book_ticker(self, payload: dict[str, Any]) -> None:
         model = BookTickerPayload.model_validate(payload)

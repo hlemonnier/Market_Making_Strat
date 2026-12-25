@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from core.config import Settings, get_app_config
+from core.config import Settings
 from data.storage.repo import MarketDataRepository
 from tests.e2e import test_replay_session as offline
 from tests.offline_market import (
@@ -29,7 +29,6 @@ from tests.offline_market import (
 from tests.postgres.conftest import Database
 
 mm_cli = importlib.import_module("scripts.mm_cli")
-pytestmark = pytest.mark.postgres
 
 
 def _store(recording: MemoryRepository) -> None:
@@ -64,7 +63,6 @@ def test_replay_from_postgres_matches_the_offline_replay(
 
     with monkeypatch.context() as patch:
         patch.setattr(offline.run_mm_as, "KPIAggregator", Aggregator)
-        get_app_config.cache_clear()
         result = CliRunner().invoke(offline.run_mm_as.app, ["--symbol", SYMBOL, "--no-stream"])
     assert result.exit_code == 0, result.output
     assert "task error" not in result.output, result.output

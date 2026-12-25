@@ -34,7 +34,6 @@ class TradePayload(BaseModel):
             symbol=self.symbol,
             venue=venue,
             ts_event=_to_datetime(self.trade_time),
-            ts_ingest=_to_datetime(self.event_time),
             payload=payload,
         )
 
@@ -59,7 +58,6 @@ class AggTradePayload(BaseModel):
             symbol=self.symbol,
             venue=venue,
             ts_event=_to_datetime(self.trade_time),
-            ts_ingest=_to_datetime(self.event_time),
             payload=payload,
         )
 
@@ -77,22 +75,17 @@ class BookTickerPayload(BaseModel):
 
     def to_event(self, venue: str) -> MarketDataEvent:
         payload = self.model_dump(mode="python")
-        event_ts: int | datetime | None = self.transaction_time or self.event_time
-        if event_ts is None:
-            event_ts = datetime.now(timezone.utc)
-        ingest_ts = self.event_time or self.transaction_time or event_ts
+        event_ms = self.transaction_time or self.event_time
         return MarketDataEvent(
             type=EventType.BOOK_TICKER,
             symbol=self.symbol,
             venue=venue,
-            ts_event=_to_datetime(event_ts) if isinstance(event_ts, (int, float)) else event_ts,
-            ts_ingest=_to_datetime(ingest_ts) if isinstance(ingest_ts, (int, float)) else ingest_ts,
+            ts_event=datetime.now(timezone.utc) if event_ms is None else _to_datetime(event_ms),
             payload=payload,
         )
 
 
 class DepthUpdatePayload(BaseModel):
-    event_type: str = Field(alias="e")
     event_time: int = Field(alias="E")
     symbol: str = Field(alias="s")
     first_update_id: int = Field(alias="U")
@@ -114,7 +107,6 @@ class DepthUpdatePayload(BaseModel):
             symbol=self.symbol,
             venue=venue,
             ts_event=_to_datetime(self.event_time),
-            ts_ingest=_to_datetime(self.event_time),
             payload=payload,
         )
 

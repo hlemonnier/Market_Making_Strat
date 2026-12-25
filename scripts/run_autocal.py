@@ -59,14 +59,7 @@ def main(
             if result is None:
                 typer.echo("No exposures available in the requested window; nothing to calibrate.")
             else:
-                typer.echo(
-                    "Calibrated parameters -> gamma={:.6f}, tau={:.2f}s, spread_scale={:.3f}, sigma={:.5f}".format(
-                        result.gamma,
-                        result.tau,
-                        result.spread_scale,
-                        result.sigma,
-                    )
-                )
+                typer.echo(f"Calibrated parameters -> {result}")
         finally:
             await repo.close()
 

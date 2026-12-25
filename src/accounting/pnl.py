@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from core.types import OrderSide
-
 
 def conservative_mark(position: float, bid_price: float | None, ask_price: float | None) -> float:
     """Mark long inventory to bid and shorts to ask."""
@@ -21,13 +19,4 @@ def mid_mark(position: float, mid_price: float | None) -> float:
     return position * mid_price
 
 
-def realised_cash(side: OrderSide, price: float, quantity: float) -> float:
-    """Return the signed cash impact of a fill before fees."""
-
-    notional = price * quantity
-    if side is OrderSide.BUY:
-        return -notional
-    return notional
-
-
-__all__ = ["conservative_mark", "mid_mark", "realised_cash"]
+__all__ = ["conservative_mark", "mid_mark"]

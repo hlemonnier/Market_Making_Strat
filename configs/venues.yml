@@ -1,6 +1,5 @@
 venues:
   binance_spot:
-    name: Binance Spot
     ws:
       base_url: wss://stream.binance.com:9443/stream
       streams:
@@ -17,5 +16,3 @@ venues:
         enabled: true
         limit: 5000
       verify_ssl: true
-    symbol_map:
-      BTCUSDC: btcusdc

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from statistics import mean
 from typing import Dict, List, Optional
 
@@ -15,13 +15,11 @@ from data.storage.repo import MarketDataRepository
 @dataclass
 class ExposureState:
     order: Order
-    side: OrderSide
-    ts_start: datetime
     delta_ticks: int
+    spread_accum: float
+    samples: int = 1
     fills_cnt: int = 0
     fills_qty: float = 0.0
-    spread_accum: float = 0.0
-    samples: int = 0
     ttf_ms: float | None = None
 
 
@@ -43,47 +41,29 @@ class ExposureLogger:
         self._run_id = run_id
         self._ttf_samples: Dict[int, List[float]] = defaultdict(list)
 
-    def start(self, *, order: Order, delta_ticks: int, mid: float | None) -> None:
-        ts = order.ts_created
-        if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=datetime.now().astimezone().tzinfo)
-        state = ExposureState(order=order, side=order.side, ts_start=ts, delta_ticks=delta_ticks)
-        if mid is not None and self.tick_size > 0:
-            if order.side is OrderSide.BUY:
-                delta = max((mid - order.price) / self.tick_size, 0.0)
-            else:
-                delta = max((order.price - mid) / self.tick_size, 0.0)
-            state.delta_ticks = max(int(delta), 0)
-        if mid is not None:
-            spread = abs(order.price - mid) * 2.0
-            state.spread_accum = spread
-            state.samples = 1
-        self._states[order.order_id] = state
+    def start(self, *, order: Order, mid: float) -> None:
+        distance = mid - order.price if order.side is OrderSide.BUY else order.price - mid
+        self._states[order.order_id] = ExposureState(
+            order=order,
+            delta_ticks=max(int(distance / self.tick_size), 0),
+            spread_accum=abs(distance) * 2.0,
+        )
 
-    def record_fill(self, *, order_id: str, quantity: float, ts: datetime | None = None) -> None:
+    def record_fill(self, *, order_id: str, quantity: float, ts: datetime) -> None:
         state = self._states.get(order_id)
         if state is None:
             return
         state.fills_cnt += 1
         state.fills_qty += quantity
         if state.ttf_ms is None:
-            ts_event = ts or datetime.now(tz=timezone.utc)
-            if state.ts_start.tzinfo is None:
-                ts_start = state.ts_start.replace(tzinfo=timezone.utc)
-            else:
-                ts_start = state.ts_start
-            delta_ms = max((ts_event - ts_start).total_seconds() * 1000.0, 0.0)
-            state.ttf_ms = delta_ms
-            self._ttf_samples[state.delta_ticks].append(delta_ms)
+            state.ttf_ms = max((ts - state.order.ts_created).total_seconds() * 1000.0, 0.0)
+            self._ttf_samples[state.delta_ticks].append(state.ttf_ms)
 
-    def observe(self, *, order_id: str, mid: float | None) -> None:
-        if mid is None:
-            return
+    def observe(self, *, order_id: str, mid: float) -> None:
         state = self._states.get(order_id)
         if state is None:
             return
-        spread = abs(state.order.price - mid) * 2.0
-        state.spread_accum += spread
+        state.spread_accum += abs(state.order.price - mid) * 2.0
         state.samples += 1
 
     def discard(self, order_id: str) -> None:
@@ -91,43 +71,32 @@ class ExposureLogger:
 
         self._states.pop(order_id, None)
 
-    async def stop(self, *, order_id: str, ts_end: datetime | None) -> None:
+    async def stop(self, *, order_id: str, ts_end: datetime) -> None:
         state = self._states.pop(order_id, None)
         if state is None:
             return
-        end_ts = ts_end or datetime.now(state.ts_start.tzinfo)
-        time_exposed = max((end_ts - state.ts_start).total_seconds(), 0.0)
-        spread_avg = None
-        if state.samples > 0:
-            spread_avg = state.spread_accum / state.samples
+        ts_start = state.order.ts_created
         payload = {
             "symbol": self.symbol,
-            "side": state.side.name,
+            "side": state.order.side.name,
             "delta_ticks": state.delta_ticks,
-            "ts_start": state.ts_start,
-            "ts_end": end_ts,
-            "time_exposed": time_exposed,
+            "ts_start": ts_start,
+            "ts_end": ts_end,
+            "time_exposed": max((ts_end - ts_start).total_seconds(), 0.0),
             "fills_cnt": state.fills_cnt,
             "fills_qty": state.fills_qty,
-            "spread_avg": spread_avg,
-            "ofi_avg": None,
-            "imbalance_avg": None,
+            "spread_avg": state.spread_accum / state.samples,
             "run_id": self._run_id,
         }
         if self.repo is not None:
             await self.repo.insert_exposure_batch([payload])
 
-    async def flush(self, ts: datetime | None = None) -> None:
-        now = ts or datetime.now(timezone.utc)
-        for order_id in list(self._states.keys()):
-            await self.stop(order_id=order_id, ts_end=now)
+    async def flush(self, ts: datetime) -> None:
+        for order_id in list(self._states):
+            await self.stop(order_id=order_id, ts_end=ts)
 
     def metrics_snapshot(self) -> dict[str, float]:
-        data: dict[str, float] = {}
-        for delta, samples in self._ttf_samples.items():
-            if samples:
-                data[str(delta)] = mean(samples)
-        return data
+        return {str(delta): mean(samples) for delta, samples in self._ttf_samples.items()}
 
 
 __all__ = ["ExposureLogger"]

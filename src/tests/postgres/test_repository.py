@@ -23,7 +23,7 @@ from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 from tests.offline_market import SYMBOL, T0, VENUE, make_order
 
-pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
+pytestmark = pytest.mark.asyncio
 
 
 def at(seconds: float) -> datetime:
@@ -129,7 +129,6 @@ async def test_run_with_its_trading_activity(repo: MarketDataRepository) -> None
         fee=0.0014400002,
         liquidity="maker",
         ts_event=at(2),
-        ts_ingest=at(2),
     )
     await repo.insert_fill(fill, run_id=str(run))
     await repo.insert_fill(replace(fill, ts_event=at(1)), run_id=str(run))
@@ -144,7 +143,7 @@ async def test_run_with_its_trading_activity(repo: MarketDataRepository) -> None
         (at(2), "SELL", "MAKER"),
     ]
     assert (float(fills[0]["px"]), float(fills[0]["fee"])) == (60_000.01, 0.0014400002)
-    windowed = await repo.fetch_fills(SYMBOL, start_ts=at(2), end_ts=None, run_id=str(run))
+    windowed = await repo.fetch_fills(SYMBOL, start_ts=at(2), end_ts=None)
     assert [row["ts"] for row in windowed] == [at(2)]
     assert await repo.fetch_fills_by_run(str(other)) == []
 
@@ -164,10 +163,10 @@ async def test_run_with_its_trading_activity(repo: MarketDataRepository) -> None
         [exposure, exposure, {**exposure, "delta_ticks": 3, "run_id": str(other)}]
     )
     assert len(await repo.fetch_exposures_by_run(str(run))) == 2
-    totals = await repo.aggregate_exposures(SYMBOL, start_ts=at(0), end_ts=at(5), run_id=str(run))
-    assert [
+    totals = await repo.aggregate_exposures(SYMBOL, start_ts=at(0), end_ts=at(5))
+    assert sorted(
         (row["delta_ticks"], float(row["time_exposed"]), int(row["fills_cnt"])) for row in totals
-    ] == [(0, 4.0, 2)]
+    ) == [(0, 4.0, 2), (3, 2.0, 1)]
     assert await repo.aggregate_exposures(SYMBOL, start_ts=at(3), end_ts=None) == []
 
 

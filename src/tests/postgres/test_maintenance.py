@@ -12,13 +12,11 @@ import importlib
 import time
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from typer.testing import CliRunner
 
 from tests.postgres.conftest import Database
 
 maintenance = importlib.import_module("scripts.run_data_maintenance")
-pytestmark = pytest.mark.postgres
 
 
 def _run(*args: str) -> str:

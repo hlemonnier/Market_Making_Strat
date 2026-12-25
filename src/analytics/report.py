@@ -9,28 +9,10 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 
-def _iso(ts: datetime | str | None) -> str | None:
-    if ts is None:
-        return None
-    if isinstance(ts, str):
-        return ts
+def _iso(ts: datetime) -> str:
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=datetime.now().astimezone().tzinfo)
     return ts.astimezone(datetime.now().astimezone().tzinfo).isoformat()
-
-
-def _parse_ts(value: object) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    text = str(value)
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
 
 
 @dataclass(slots=True)
@@ -69,8 +51,7 @@ class AverageCostPosition:
 def _build_timeseries(fills: Iterable[Mapping[str, Any]]) -> dict[str, list]:
     entries: list[tuple[datetime, float, float, float]] = []
     position = AverageCostPosition()
-    dated = [(ts, row) for row in fills if (ts := _parse_ts(row.get("ts"))) is not None]
-    for ts_dt, row in sorted(dated, key=lambda pair: pair[0].timestamp()):
+    for row in sorted(fills, key=lambda row: row["ts"]):
         price = float(row.get("px", 0.0))
         position.apply(
             buy=(row.get("side") or "").upper() == "BUY",
@@ -79,7 +60,7 @@ def _build_timeseries(fills: Iterable[Mapping[str, Any]]) -> dict[str, list]:
             fee=float(row.get("fee", 0.0)),
         )
         equity = position.cash + position.inventory * price
-        entries.append((ts_dt, position.realized, position.inventory, equity))
+        entries.append((row["ts"], position.realized, position.inventory, equity))
     return {
         "timestamps": [_iso(ts) for ts, *_ in entries],
         "realized": [round(realized, 6) for _, realized, _, _ in entries],
@@ -93,20 +74,16 @@ def _build_ttf_samples(
 ) -> list[float]:
     """Return the seconds from submission to first fill of each filled order."""
 
-    submitted = {str(row.get("id")): _parse_ts(row.get("ts_submit")) for row in orders}
+    submitted = {str(row.get("id")): row["ts_submit"] for row in orders}
     waits: dict[str, float] = {}
     for row in fills:
         order_id = str(row.get("order_id"))
-        start, end = submitted.get(order_id), _parse_ts(row.get("ts"))
-        if start is None or end is None:
+        start = submitted.get(order_id)
+        if start is None:
             continue
-        wait = max(end.timestamp() - start.timestamp(), 0.0)
+        wait = max(row["ts"].timestamp() - start.timestamp(), 0.0)
         waits[order_id] = min(wait, waits.get(order_id, wait))
     return [round(wait, 6) for wait in waits.values()]
-
-
-def _section(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
 
 
 def render_html_report(
@@ -118,13 +95,12 @@ def render_html_report(
 ) -> None:
     timeseries = _build_timeseries(fills)
     ttf_samples = _build_ttf_samples(orders, fills)
-    strategy = _section(summary.get("strategy"))
-    pnl_section = _section(summary.get("pnl"))
-    market = _section(summary.get("market"))
-    latency = _section(summary.get("latency_engine_hazard"))
-    hazard = _section(latency.get("hazard"))
-    fr_errors = _section(hazard.get("fr_abs_error_pp_by_delta"))
-    fill_ratio_by_delta = _section(strategy.get("fill_ratio_by_delta"))
+    strategy = summary["strategy"]
+    pnl_section = summary["pnl"]
+    market = summary["market"]
+    hazard = summary["latency_engine_hazard"]["hazard"]
+    fr_errors = hazard["fr_abs_error_pp_by_delta"] or {}
+    fill_ratio_by_delta = strategy["fill_ratio_by_delta"]
     fr_labels = list(fill_ratio_by_delta.keys())
     fr_values = [fill_ratio_by_delta[label] for label in fr_labels]
 

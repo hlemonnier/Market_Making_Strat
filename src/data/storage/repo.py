@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, AsyncIterator, Iterable, Mapping, Sequence
@@ -65,10 +64,6 @@ def _ensure_datetime(value: Any) -> datetime:
     raise TypeError(f"Unsupported datetime value {value!r}")
 
 
-def _symbol_upper(symbol: str) -> str:
-    return symbol.upper()
-
-
 def _optional_datetime(value: Any) -> datetime | None:
     if value is None:
         return None
@@ -98,28 +93,12 @@ def _normalize_side(value: Any) -> str:
     raise TypeError(f"Unsupported side value {value!r}")
 
 
-@dataclass(slots=True, init=False)
 class MarketDataRepository:
     """Append-only access layer to persist and stream market and trading data."""
 
-    settings: Settings
-    echo_sql: bool
-    engine: AsyncEngine
+    def __init__(self, settings: Settings, engine: AsyncEngine | None = None) -> None:
+        self.engine = engine if engine is not None else create_async_engine(settings.database_dsn)
 
-    def __init__(
-        self, settings: Settings, echo_sql: bool = False, engine: AsyncEngine | None = None
-    ) -> None:
-        self.settings = settings
-        self.echo_sql = echo_sql
-        self.engine = (
-            engine
-            if engine is not None
-            else create_async_engine(settings.database_dsn, echo=echo_sql)
-        )
-
-    # ------------------------------------------------------------------
-    # Insert helpers
-    # ------------------------------------------------------------------
     async def insert_l2_diff_batch(self, rows: Sequence[Mapping[str, Any]]) -> int:
         if not rows:
             return 0
@@ -128,7 +107,7 @@ class MarketDataRepository:
             payload.append(
                 {
                     "ts": _ensure_datetime(row["ts"]),
-                    "symbol": _symbol_upper(row["symbol"]),
+                    "symbol": row["symbol"].upper(),
                     "u_from": int(row["u_from"]),
                     "u_to": int(row["u_to"]),
                     "bids": _normalize_ladder(row.get("bids", [])),
@@ -147,7 +126,7 @@ class MarketDataRepository:
     async def insert_snapshot(self, snapshot: Mapping[str, Any]) -> None:
         record = {
             "ts_snapshot": _ensure_datetime(snapshot["ts"]),
-            "symbol": _symbol_upper(snapshot["symbol"]),
+            "symbol": snapshot["symbol"].upper(),
             "last_update_id": int(snapshot["last_update_id"]),
             "bids": _normalize_ladder(snapshot.get("bids", [])),
             "asks": _normalize_ladder(snapshot.get("asks", [])),
@@ -174,7 +153,7 @@ class MarketDataRepository:
             payload.append(
                 {
                     "ts": _ensure_datetime(row["ts"]),
-                    "symbol": _symbol_upper(row["symbol"]),
+                    "symbol": row["symbol"].upper(),
                     "bid": _to_decimal_str(bid),
                     "bid_sz": _to_decimal_str(row.get("bid_sz", 0)),
                     "ask": _to_decimal_str(ask),
@@ -196,7 +175,7 @@ class MarketDataRepository:
             payload.append(
                 {
                     "ts": _ensure_datetime(row["ts"]),
-                    "symbol": _symbol_upper(row["symbol"]),
+                    "symbol": row["symbol"].upper(),
                     "px": _to_decimal_str(row["px"]),
                     "sz": _to_decimal_str(row["sz"]),
                     "aggressor": row.get("aggressor", ""),
@@ -211,9 +190,7 @@ class MarketDataRepository:
         result = await self._execute(stmt)
         return result.rowcount or 0
 
-    async def upsert_order(
-        self, order: Order, *, note: str | None = None, run_id: str | None = None
-    ) -> None:
+    async def upsert_order(self, order: Order, *, run_id: str | None = None) -> None:
         try:
             order_id = _ensure_uuid(order.order_id)
         except (TypeError, ValueError):
@@ -231,7 +208,7 @@ class MarketDataRepository:
             "id": order_id,
             "client_id": order.client_id,
             "ts_submit": _ensure_datetime(order.ts_created),
-            "symbol": _symbol_upper(order.symbol),
+            "symbol": order.symbol.upper(),
             "side": order.side.name,
             "type": order_type,
             "tif": (order.tif or "DAY").upper(),
@@ -240,7 +217,6 @@ class MarketDataRepository:
             "status": status,
             "ts_ack": _optional_datetime(order.ts_ack),
             "ts_done": _optional_datetime(order.ts_done),
-            "note": note,
             "run_id": run_id or order.run_id,
         }
         stmt = (
@@ -262,7 +238,7 @@ class MarketDataRepository:
         record = {
             "order_id": order_id,
             "ts": _ensure_datetime(fill.ts_event),
-            "symbol": _symbol_upper(fill.symbol),
+            "symbol": fill.symbol.upper(),
             "px": _to_decimal_str(fill.price),
             "qty": _to_decimal_str(fill.quantity),
             "liquidity": fill.liquidity.upper(),
@@ -279,7 +255,7 @@ class MarketDataRepository:
         for row in rows:
             payload.append(
                 {
-                    "symbol": _symbol_upper(row["symbol"]),
+                    "symbol": row["symbol"].upper(),
                     "side": _normalize_side(row["side"]),
                     "delta_ticks": int(row["delta_ticks"]),
                     "ts_start": _ensure_datetime(row["ts_start"]),
@@ -300,7 +276,7 @@ class MarketDataRepository:
     async def insert_mm_params(self, params: Mapping[str, Any]) -> None:
         record = {
             "ts": _ensure_datetime(params["ts"]),
-            "symbol": _symbol_upper(params["symbol"]),
+            "symbol": params["symbol"].upper(),
             "a": _to_decimal_str(params["A"]),
             "k": _to_decimal_str(params["k"]),
             "sigma": _to_decimal_str(params["sigma"]),
@@ -316,7 +292,7 @@ class MarketDataRepository:
     ) -> Mapping[str, Any] | None:
         stmt = (
             select(m.mm_params)
-            .where(m.mm_params.c.symbol == _symbol_upper(symbol))
+            .where(m.mm_params.c.symbol == symbol.upper())
             .order_by(m.mm_params.c.ts.desc())
             .limit(1)
         )
@@ -333,21 +309,17 @@ class MarketDataRepository:
         *,
         start_ts: datetime | None,
         end_ts: datetime | None,
-        run_id: str | None = None,
     ) -> list[Mapping[str, Any]]:
         stmt = select(
             m.mm_exposures.c.delta_ticks,
             func.sum(m.mm_exposures.c.time_exposed).label("time_exposed"),
             func.sum(m.mm_exposures.c.fills_qty).label("fills_qty"),
             func.sum(m.mm_exposures.c.fills_cnt).label("fills_cnt"),
-            func.avg(m.mm_exposures.c.spread_avg).label("spread_avg"),
-        ).where(m.mm_exposures.c.symbol == _symbol_upper(symbol))
+        ).where(m.mm_exposures.c.symbol == symbol.upper())
         if start_ts is not None:
             stmt = stmt.where(m.mm_exposures.c.ts_end >= start_ts)
         if end_ts is not None:
             stmt = stmt.where(m.mm_exposures.c.ts_start <= end_ts)
-        if run_id is not None:
-            stmt = stmt.where(m.mm_exposures.c.run_id == run_id)
         stmt = stmt.group_by(m.mm_exposures.c.delta_ticks)
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
@@ -400,7 +372,7 @@ class MarketDataRepository:
     ) -> list[Mapping[str, Any]]:
         stmt = (
             select(m.md_bbo)
-            .where(m.md_bbo.c.symbol == _symbol_upper(symbol))
+            .where(m.md_bbo.c.symbol == symbol.upper())
             .where(m.md_bbo.c.ts >= start_ts)
             .where(m.md_bbo.c.ts <= end_ts)
             .order_by(m.md_bbo.c.ts)
@@ -420,7 +392,7 @@ class MarketDataRepository:
         stmt = (
             select(func.count().label("diffs"))
             .select_from(m.md_l2_diff)
-            .where(m.md_l2_diff.c.symbol == _symbol_upper(symbol))
+            .where(m.md_l2_diff.c.symbol == symbol.upper())
             .where(m.md_l2_diff.c.ts >= start_ts)
             .where(m.md_l2_diff.c.ts <= end_ts)
         )
@@ -435,7 +407,6 @@ class MarketDataRepository:
         *,
         start_ts: datetime | None,
         end_ts: datetime | None,
-        run_id: str | None = None,
     ) -> list[Mapping[str, Any]]:
         stmt = (
             select(
@@ -448,14 +419,12 @@ class MarketDataRepository:
                 m.fills.c.run_id,
             )
             .select_from(m.fills.join(m.orders, m.fills.c.order_id == m.orders.c.id))
-            .where(m.fills.c.symbol == _symbol_upper(symbol))
+            .where(m.fills.c.symbol == symbol.upper())
         )
         if start_ts is not None:
             stmt = stmt.where(m.fills.c.ts >= start_ts)
         if end_ts is not None:
             stmt = stmt.where(m.fills.c.ts <= end_ts)
-        if run_id is not None:
-            stmt = stmt.where(m.fills.c.run_id == run_id)
         stmt = stmt.order_by(m.fills.c.ts)
         async with self.engine.connect() as conn:
             result = await conn.execute(stmt)
@@ -482,7 +451,7 @@ class MarketDataRepository:
                 {
                     "run_uuid": run_uuid,
                     "started_at": started_at,
-                    "symbol": _symbol_upper(symbol),
+                    "symbol": symbol.upper(),
                     "mode": mode,
                     "deterministic": deterministic,
                     "global_seed": global_seed,
@@ -503,7 +472,6 @@ class MarketDataRepository:
         run_uuid: uuid.UUID,
         *,
         ended_at: datetime,
-        status: str | None = None,
         notes: str | None = None,
     ) -> None:
         values: dict[str, Any] = {"ended_at": ended_at}
@@ -520,15 +488,12 @@ class MarketDataRepository:
             row = result.first()
         return dict(row._mapping) if row else None
 
-    # ------------------------------------------------------------------
-    # Query helpers
-    # ------------------------------------------------------------------
     async def get_last_snapshot_before(
         self, symbol: str, ts: datetime | None
     ) -> Mapping[str, Any] | None:
         """Return the last snapshot stored by ``ts``, or the first one when ``ts`` is None."""
 
-        stmt = select(m.md_l2_snapshot).where(m.md_l2_snapshot.c.symbol == _symbol_upper(symbol))
+        stmt = select(m.md_l2_snapshot).where(m.md_l2_snapshot.c.symbol == symbol.upper())
         ts_snapshot = m.md_l2_snapshot.c.ts_snapshot
         if ts is None:
             stmt = stmt.order_by(ts_snapshot).limit(1)
@@ -547,9 +512,7 @@ class MarketDataRepository:
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
     ) -> AsyncIterator[Mapping[str, Any]]:
-        stmt: Select[Any] = select(m.md_l2_diff).where(
-            m.md_l2_diff.c.symbol == _symbol_upper(symbol)
-        )
+        stmt: Select[Any] = select(m.md_l2_diff).where(m.md_l2_diff.c.symbol == symbol.upper())
         stmt = stmt.where(m.md_l2_diff.c.u_to >= int(u_min))
         if start_ts is not None:
             stmt = stmt.where(m.md_l2_diff.c.ts >= start_ts)
@@ -568,7 +531,7 @@ class MarketDataRepository:
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
     ) -> AsyncIterator[Mapping[str, Any]]:
-        stmt: Select[Any] = select(m.md_bbo).where(m.md_bbo.c.symbol == _symbol_upper(symbol))
+        stmt: Select[Any] = select(m.md_bbo).where(m.md_bbo.c.symbol == symbol.upper())
         if start_ts is not None:
             stmt = stmt.where(m.md_bbo.c.ts >= start_ts)
         if end_ts is not None:
@@ -586,7 +549,7 @@ class MarketDataRepository:
         start_ts: datetime | None = None,
         end_ts: datetime | None = None,
     ) -> AsyncIterator[Mapping[str, Any]]:
-        stmt: Select[Any] = select(m.md_trades).where(m.md_trades.c.symbol == _symbol_upper(symbol))
+        stmt: Select[Any] = select(m.md_trades).where(m.md_trades.c.symbol == symbol.upper())
         if start_ts is not None:
             stmt = stmt.where(m.md_trades.c.ts >= start_ts)
         if end_ts is not None:
@@ -600,9 +563,6 @@ class MarketDataRepository:
     async def close(self) -> None:
         await self.engine.dispose()
 
-    # ------------------------------------------------------------------
-    # Internal execution helpers
-    # ------------------------------------------------------------------
     async def _execute(self, statement) -> CursorResult:
         async with self.engine.begin() as conn:
             return await conn.execute(statement)

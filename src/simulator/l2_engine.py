@@ -61,9 +61,6 @@ class L2Engine(PaperEngine):
         else:
             self._hazard_loaded = True
 
-    # ------------------------------------------------------------------
-    # Book synchronisation
-    # ------------------------------------------------------------------
     async def _prepare(self) -> None:
         if self._replaying:
             await self._ensure_queue_model()
@@ -171,9 +168,6 @@ class L2Engine(PaperEngine):
         self._diffs_applied = self._diffs_applied or in_sync
         return in_sync
 
-    # ------------------------------------------------------------------
-    # Matching
-    # ------------------------------------------------------------------
     async def _on_market_data(self, event: MarketDataEvent) -> None:
         if event.symbol != self.symbol:
             return
@@ -235,9 +229,6 @@ class L2Engine(PaperEngine):
                 self._resting_orders.pop(order.order_id, None)
                 await self._cancel_order(order)
 
-    # ------------------------------------------------------------------
-    # Queue model
-    # ------------------------------------------------------------------
     def _displayed_at(self, order: Order) -> float | None:
         levels = self.book.bids if order.side is OrderSide.BUY else self.book.asks
         return levels.get(order.price, 0.0)
@@ -262,7 +253,6 @@ class L2Engine(PaperEngine):
         self, dt_seconds: float, config: Mapping[str, object]
     ) -> HazardQueueModel:
         return HazardQueueModel(
-            symbol=self.symbol,
             tick_size=self.risk.tick_size,
             lot_size=self.risk.lot_size,
             dt_seconds=dt_seconds,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import ROUND_DOWN, ROUND_HALF_EVEN, ROUND_UP, Decimal
+from typing import Sequence
 
 # Fraction of a step treated as float noise around a value already on the grid.
 _NOISE = Decimal("1e-6")
@@ -19,4 +20,8 @@ def quantize(value: float, step: float, *, up: bool = False) -> float:
     return float(whole * decimal_step)
 
 
-__all__ = ["quantize"]
+def mean_or_none(values: Sequence[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+__all__ = ["mean_or_none", "quantize"]

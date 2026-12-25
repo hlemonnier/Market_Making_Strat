@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping, Protocol
 from uuid import UUID, uuid4
@@ -66,16 +65,8 @@ class ReplayRepository(Protocol):
     ) -> AsyncIterator[Mapping[str, Any]]: ...
 
 
-@dataclass(slots=True, init=False)
 class MarketDataReplayer:
     """Sequentially emit events from persisted storage onto the bus."""
-
-    settings: Settings
-    repo: ReplayRepository
-    bus: EventBus[MarketMessage]
-    config: AppConfig
-    register_run: bool
-    clock: ReplayClock | None
 
     def __init__(
         self,
@@ -238,7 +229,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={"last_update_id": book.last_update_id, "bids": bids, "asks": asks},
         )
         await self.bus.publish("market_data", event)
@@ -268,7 +258,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "first_update_id": row["u_from"],
                 "final_update_id": row["u_to"],
@@ -296,7 +285,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "price": float(row["px"]),
                 "quantity": float(row["sz"]),
@@ -324,7 +312,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "bid_price": float(row["bid"]),
                 "bid_qty": float(row["bid_sz"]),

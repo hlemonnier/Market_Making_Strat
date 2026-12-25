@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 
+import pytest
+
 from core.types import OrderSide
 
 quoting = importlib.import_module("strategy.as.quoting")
@@ -30,8 +32,7 @@ def test_reservation_price_clamped_by_max_shift() -> None:
         tau=10.0,
         config=config,
     )
-    max_shift = config.max_shift_ticks * config.tick_size
-    assert abs(mid - reservation) <= max_shift + 1e-9
+    assert reservation == pytest.approx(99.95)
 
 
 def test_optimal_half_spread_respects_tick_bounds() -> None:
@@ -50,11 +51,7 @@ def test_optimal_half_spread_respects_tick_bounds() -> None:
         tau=120.0,
         config=config,
     )
-    assert (
-        config.min_spread_ticks * config.tick_size
-        <= half_spread
-        <= config.max_spread_ticks * config.tick_size
-    )
+    assert half_spread == pytest.approx(0.06)
 
 
 def test_quote_candidates_are_quantised() -> None:

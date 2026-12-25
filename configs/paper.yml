@@ -2,8 +2,6 @@ paper:
   db_enabled: true
   engine:
     fill_mode: L2
-    partials_enabled: true
-    walk_the_book: true
     # hazard: random depletion from fitted rates. trades: the recorded trades use up the queue
     # ahead of each order. none: fills only when the market crosses the price of an order.
     queue_model: hazard
@@ -24,12 +22,9 @@ paper:
     taker_bps: 0.2
     maker_probability: 0.6
   mark_mode: bid_ask
-  hours:
-    enabled: true
   risk:
     max_inventory: 2.0
     min_notional_buffer: 1.05
-    enforce_bands: false
   hazard:
     rho_min: 1.0e-06
     rho_max: 1000.0

@@ -6,7 +6,6 @@ from sqlalchemy import (
     BOOLEAN,
     CHAR,
     BigInteger,
-    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -59,9 +58,6 @@ md_bbo = Table(
     Column("ask", Numeric(20, 10), nullable=False),
     Column("ask_sz", Numeric(20, 10), nullable=False),
     Column("source", Text, nullable=False, server_default=text("'ws'")),
-    CheckConstraint("bid >= 0 AND ask >= 0", name="md_bbo_px_non_negative"),
-    CheckConstraint("bid_sz >= 0 AND ask_sz >= 0", name="md_bbo_sz_non_negative"),
-    CheckConstraint("bid < ask", name="md_bbo_bid_lt_ask"),
 )
 
 md_l2_diff = Table(
@@ -75,7 +71,6 @@ md_l2_diff = Table(
     Column("bids", JSONB, nullable=False),
     Column("asks", JSONB, nullable=False),
     Column("source", Text, nullable=False, server_default=text("'ws'")),
-    CheckConstraint("u_from <= u_to", name="md_l2_diff_u_order"),
     UniqueConstraint("symbol", "u_to", "ts", name="md_l2_diff_symbol_u_to_ts_key"),
 )
 

@@ -18,12 +18,11 @@ from typing import Any
 
 import pytest
 
-from core.types import Fill, Order, OrderSide
+from core.types import Order, OrderSide
 from oms.orders import OrderManager
-from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository
+from tests.offline_market import SYMBOL, T0, VENUE, MemoryRepository, feature_snapshot, make_fill
 
 config_mod = importlib.import_module("strategy.as.config_v15")
-features_mod = importlib.import_module("strategy.as.features")
 inventory_mod = importlib.import_module("strategy.as.inventory")
 quoting_mod = importlib.import_module("strategy.as.quoting")
 router_mod = importlib.import_module("strategy.as.router")
@@ -72,7 +71,6 @@ def _session() -> tuple[Any, Venue, Any, MemoryRepository]:
         bus=venue,
         order_manager=OrderManager(venue=VENUE, symbol=SYMBOL, allowed_tifs={"DAY"}),
         ttl_ms=1_800,
-        maker_tif="DAY",
         tick_size=0.01,
         exposures=ExposureLogger(repo=repo, symbol=SYMBOL, tick_size=0.01),
         inventory_manager=inventory,
@@ -82,39 +80,19 @@ def _session() -> tuple[Any, Venue, Any, MemoryRepository]:
     return venue.router, venue, inventory, repo
 
 
-def _snapshot(mid: float, ofi: float = 0.0) -> Any:
-    return features_mod.FeatureSnapshot(
-        mid=mid,
-        prev_mid=mid,
-        bid=mid - 0.01,
-        ask=mid + 0.01,
-        bid_size=1.0,
-        ask_size=1.0,
-        spread=0.02,
-        sigma=1e-4,
-        sigma_p50=1e-4,
-        ofi_0p5=ofi,
-        imbalance=0.5,
-        depth_median_bid=1.0,
-        depth_median_ask=1.0,
-        mid_velocity=0.0,
-        ts=T0,
-    )
-
-
 def _quote(price: float) -> Any:
     return quoting_mod.QuoteCandidate(
         side=OrderSide.BUY,
         price=price,
         quantity=0.01,
         delta_ticks=100,
-        metadata={"ev_bps_est": 1.0},
+        ev_bps=1.0,
     )
 
 
-async def _step(router: Any, price: float, mid: float, ms: int, ofi: float = 0.0) -> None:
+async def _step(router: Any, price: float, mid: float, ms: int) -> None:
     now = T0 + timedelta(milliseconds=ms)
-    await router.process(quotes=[_quote(price)], now=now, mid=mid, snapshot=_snapshot(mid, ofi))
+    await router.process(quotes=[_quote(price)], now=now, mid=mid, snapshot=feature_snapshot(mid))
 
 
 @pytest.mark.asyncio
@@ -147,8 +125,13 @@ async def test_only_flow_against_the_quote_raises_its_score() -> None:
     await _step(router, 99.0, 100.0, 0)
     terms = []
     for ofi in (-0.6, 0.6):
-        await _step(router, 99.0, 100.0, 120, ofi)
-        terms.append(router.active_quote(OrderSide.BUY).score_breakdown["ofi"])
+        _, breakdown = router._compute_score(
+            state=router.active_quote(OrderSide.BUY),
+            candidate=_quote(99.0),
+            snapshot=feature_snapshot(100.0, ofi_0p5=ofi),
+            now=T0,
+        )
+        terms.append(breakdown["ofi"])
     assert terms == [0.6, 0.0]
 
 
@@ -157,7 +140,7 @@ async def test_a_cancel_counts_once_and_keeps_its_late_fill() -> None:
     router, venue, inventory, repo = _session()
     venue.fill_first = True
     await _step(router, 99.0, 100.0, 0)
-    await router.process(quotes=[], now=T0, mid=100.0, snapshot=_snapshot(100.0))
+    await router.process(quotes=[], now=T0, mid=100.0, snapshot=feature_snapshot())
     assert len(venue.cancelled) == 1
     assert len(inventory.cancel_timestamps) == 1
     assert [row["fills_cnt"] for row in repo.exposures] == [1]
@@ -176,14 +159,10 @@ async def test_an_order_that_ends_twice_counts_once(monkeypatch) -> None:
         return await store(rows)
 
     monkeypatch.setattr(repo, "insert_exposure_batch", slow_store)
-    await router.process(quotes=[], now=T0, mid=100.0, snapshot=_snapshot(100.0))
+    await router.process(quotes=[], now=T0, mid=100.0, snapshot=feature_snapshot())
     assert not router._cancelling
     assert len(repo.exposures) == 1
     assert router.metrics_snapshot()["cancel_latency_ms"] == [0.0]
-
-
-def _fill(ts: datetime) -> Fill:
-    return Fill("o", SYMBOL, VENUE, OrderSide.BUY, 100.0, 0.01, 0.0, "maker", ts, ts)
 
 
 def test_kill_switch_resumes_after_its_cooldown() -> None:
@@ -193,6 +172,7 @@ def test_kill_switch_resumes_after_its_cooldown() -> None:
     inventory.record_toxicity(T0, -5.0)
     assert inventory.kill_switch_triggered(sigma=0.0, now=T0)
     assert inventory.kill_switch_triggered(sigma=0.0, now=T0 + timedelta(seconds=59))
+    assert inventory.kill_switch_reason() == "toxicity"
     assert not inventory.kill_switch_triggered(sigma=0.0, now=T0 + timedelta(seconds=60))
     assert inventory.metrics_snapshot(T0)["toxic_bps_500ms_session_mean"] == -5.0
 
@@ -200,5 +180,5 @@ def test_kill_switch_resumes_after_its_cooldown() -> None:
 def test_a_side_reduces_the_position_only_against_it() -> None:
     _, _, inventory, _ = _session()
     assert not inventory.reduces(OrderSide.BUY) and not inventory.reduces(OrderSide.SELL)
-    inventory.record_fill(_fill(T0))
+    inventory.record_fill(make_fill(OrderSide.BUY, 0.01))
     assert inventory.reduces(OrderSide.SELL) and not inventory.reduces(OrderSide.BUY)

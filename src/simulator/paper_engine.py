@@ -71,7 +71,6 @@ class PaperEngine:
             min_notional_buffer=float(risk_cfg.get("min_notional_buffer", 1.0)),
             maker_fee_bps=self.rules.maker_fee_bps,
             taker_fee_bps=self.rules.taker_fee_bps,
-            enforce_bands=bool(risk_cfg.get("enforce_bands", False)),
         )
         self.book = OrderBook(symbol=self.symbol)
         if self.rules.queue_model.lower() == "trades":
@@ -97,9 +96,6 @@ class PaperEngine:
         async for order in self.bus.iter_queue("orders_in"):
             await self._on_order(order)
 
-    # ------------------------------------------------------------------
-    # Hooks
-    # ------------------------------------------------------------------
     async def _prepare(self) -> None:
         """Load what the engine needs before its first order."""
 
@@ -133,15 +129,9 @@ class PaperEngine:
     def _resting_liquidity(self) -> Literal["maker", "taker"]:
         return "maker"
 
-    # ------------------------------------------------------------------
-    # Placement
-    # ------------------------------------------------------------------
     async def _on_order(self, order: Order) -> None:
         if order.symbol == self.symbol:
-            await self._handle_order(order)
-
-    async def _handle_order(self, order: Order) -> None:
-        await self._when_ready(partial(self._accept, order))
+            await self._when_ready(partial(self._accept, order))
 
     async def _accept(self, order: Order) -> None:
         best_opp = self.book.best_ask() if order.side is OrderSide.BUY else self.book.best_bid()
@@ -234,9 +224,6 @@ class PaperEngine:
             return best_opp[0] <= limit_price + _EPS
         return best_opp[0] >= limit_price - _EPS
 
-    # ------------------------------------------------------------------
-    # Fills
-    # ------------------------------------------------------------------
     async def _match_crossed_orders(self) -> None:
         """Fill resting orders that the market traded through, best price first.
 
@@ -331,7 +318,6 @@ class PaperEngine:
                 fee=self.risk.fee(price=price, quantity=qty, liquidity=liquidity),
                 liquidity=liquidity,
                 ts_event=ts,
-                ts_ingest=ts,
                 source=self.source,
                 run_id=order.run_id,
             )
@@ -342,9 +328,6 @@ class PaperEngine:
             return  # Cancelled while the fill was being reported, and already announced.
         await self.bus.publish("order_updates", order)
 
-    # ------------------------------------------------------------------
-    # Cancels and rejections
-    # ------------------------------------------------------------------
     async def _on_cancel_request(self, request: CancelRequest) -> None:
         order_id = request.order_id
         accepted = order_id in self._resting_orders or order_id in self._stop_orders
@@ -378,9 +361,6 @@ class PaperEngine:
         order.mark_rejected(self.clock.now())
         await self.bus.publish("order_updates", order)
 
-    # ------------------------------------------------------------------
-    # Stops
-    # ------------------------------------------------------------------
     def _default_trigger(self, side: OrderSide) -> str:
         return (
             self.rules.trigger_buy_stop if side is OrderSide.BUY else self.rules.trigger_sell_stop
@@ -418,9 +398,6 @@ class PaperEngine:
             price: Any = event.payload.get("price")
             self._last_trade_price = float(price) if price is not None else None
 
-    # ------------------------------------------------------------------
-    # Latency
-    # ------------------------------------------------------------------
     async def _after_latency(self, base_ms: int, action: Action) -> None:
         if isinstance(self.clock, ReplayClock):
             delay_ms = self._latency_ms(base_ms)

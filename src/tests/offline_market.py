@@ -7,15 +7,17 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import random
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Callable, Iterable, Mapping, Sequence
+from typing import Any, AsyncIterator, Callable, Iterable, Literal, Mapping, Sequence
 from uuid import UUID
 
 import pytest
 
+from calibration.dataset_builder import HazardDataset, HazardDatasetBuilder
 from core.config import Settings
 from core.eventbus import EventBus
 from core.types import EventType, Fill, MarketDataEvent, Order, OrderSide, OrderStatus, OrderType
@@ -31,13 +33,8 @@ Levels = Sequence[tuple[float, float]]
 Row = Mapping[str, Any]
 
 
-# ---------------------------------------------------------------------------
-# Events
-# ---------------------------------------------------------------------------
 def _event(kind: EventType, ts: datetime, payload: dict[str, object]) -> MarketDataEvent:
-    return MarketDataEvent(
-        type=kind, symbol=SYMBOL, venue=VENUE, ts_event=ts, ts_ingest=ts, payload=payload
-    )
+    return MarketDataEvent(type=kind, symbol=SYMBOL, venue=VENUE, ts_event=ts, payload=payload)
 
 
 def depth(
@@ -96,9 +93,42 @@ def make_order(
     )
 
 
-# ---------------------------------------------------------------------------
-# Engine sessions driven only through the bus
-# ---------------------------------------------------------------------------
+def make_fill(
+    side: OrderSide,
+    quantity: float,
+    price: float = 100.0,
+    *,
+    fee: float = 0.0,
+    liquidity: Literal["maker", "taker"] = "maker",
+    ts: datetime = T0,
+) -> Fill:
+    return Fill("o", SYMBOL, VENUE, side, price, quantity, fee, liquidity, ts)
+
+
+def feature_snapshot(mid: float = 100.0, **overrides: Any) -> Any:
+    """Return what the strategy sees of a still market around ``mid``."""
+
+    values: dict[str, Any] = {
+        "mid": mid,
+        "prev_mid": mid,
+        "bid": mid - 0.1,
+        "ask": mid + 0.1,
+        "bid_size": 1.0,
+        "ask_size": 1.0,
+        "spread": 0.2,
+        "sigma": 0.01,
+        "sigma_p50": 0.01,
+        "ofi_0p5": 0.0,
+        "imbalance": 0.5,
+        "depth_median_bid": 1.0,
+        "depth_median_ask": 1.0,
+        "mid_velocity": 0.0,
+        "ts": None,
+    }
+    features = importlib.import_module("strategy.as.features")
+    return features.FeatureSnapshot(**(values | overrides))
+
+
 class FakeBinanceRest:
     """Return scripted depth snapshots. Exceptions in the script are raised."""
 
@@ -110,7 +140,6 @@ class FakeBinanceRest:
         return self
 
     async def get_depth_snapshot(self, *, limit: int = 5000) -> Mapping[str, Any]:
-        _ = limit
         step = self._script[min(self.calls, len(self._script) - 1)]
         self.calls += 1
         if isinstance(step, Exception):
@@ -196,9 +225,6 @@ async def engine_session(
         await asyncio.gather(session.task, return_exceptions=True)
 
 
-# ---------------------------------------------------------------------------
-# Storage
-# ---------------------------------------------------------------------------
 def _within(ts: datetime, start: datetime | None, end: datetime | None) -> bool:
     return (start is None or ts >= start) and (end is None or ts <= end)
 
@@ -287,9 +313,7 @@ class MemoryRepository:
         return {"diffs": sum(_within(row["ts"], start_ts, end_ts) for row in self.diffs)}
 
     # Trading ---------------------------------------------------------------
-    async def upsert_order(
-        self, order: Order, *, note: str | None = None, run_id: str | None = None
-    ) -> None:
+    async def upsert_order(self, order: Order, *, run_id: str | None = None) -> None:
         self.orders[order.order_id] = {
             "id": order.order_id,
             "ts_submit": order.ts_created,
@@ -340,19 +364,18 @@ class MemoryRepository:
         return max(rows, key=lambda row: row["ts"]) if rows else None
 
     async def register_run(self, *, run_uuid: UUID, **values: Any) -> int:
+        assert run_uuid not in self.runs, "run_uuid is unique in the database"
         self.runs[run_uuid] = dict(values)
         return len(self.runs)
 
     async def complete_run(self, run_uuid: UUID, **values: Any) -> None:
+        assert "ended_at" not in self.runs[run_uuid], "a run ends once"
         self.runs[run_uuid].update(values)
 
     async def get_run(self, run_uuid: Any) -> Row | None:
         return self.runs.get(UUID(str(run_uuid)))
 
 
-# ---------------------------------------------------------------------------
-# A recorded market
-# ---------------------------------------------------------------------------
 def record_market(
     repo: MemoryRepository,
     *,
@@ -417,6 +440,25 @@ def record_market(
             }
         )
     return update_id
+
+
+async def build_dataset(
+    repo: MemoryRepository,
+    start: datetime,
+    seconds: float,
+    *,
+    dt_ms: int,
+    deltas: Sequence[int] = (0, 1, 2, 3),
+    sizes: Sequence[float] = (0.2,),
+) -> HazardDataset:
+    builder = HazardDatasetBuilder(
+        settings=Settings.load(VENUE, symbol=SYMBOL),
+        repo=repo,  # type: ignore[arg-type]
+        dt_ms=dt_ms,
+        deltas=deltas,
+        size_profiles={str(size): size for size in sizes},
+    )
+    return await builder.build(SYMBOL, start=start, end=start + timedelta(seconds=seconds))
 
 
 def without_hazard_fit(monkeypatch: pytest.MonkeyPatch) -> None:

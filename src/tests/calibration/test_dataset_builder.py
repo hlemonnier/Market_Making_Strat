@@ -12,41 +12,27 @@ from __future__ import annotations
 import asyncio
 import math
 import tracemalloc
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
-from calibration.dataset_builder import HazardDataset, HazardDatasetBuilder
-from core.config import Settings
 from core.types import OrderSide
 from tests.offline_market import (
-    SYMBOL,
     T0,
-    VENUE,
     MemoryRepository,
+    build_dataset,
     record_market,
     record_queue_market,
 )
 
 ACTIVITY = (0.3, 0.15, 0.08, 0.04)
-
-
-def _build(repo: MemoryRepository, start: datetime, seconds: float, dt_ms: int) -> HazardDataset:
-    builder = HazardDatasetBuilder(
-        settings=Settings.load(VENUE, symbol=SYMBOL),
-        repo=repo,  # type: ignore[arg-type]
-        dt_ms=dt_ms,
-        deltas=[0, 1, 2, 3],
-        size_profiles={"small": 0.2, "mid": 0.5},
-    )
-    end = start + timedelta(seconds=seconds)
-    return asyncio.run(builder.build(SYMBOL, start=start, end=end))
+SIZES = (0.2, 0.5)
 
 
 def test_samples_match_the_recorded_levels() -> None:
     repo = MemoryRepository()
     record_queue_market(repo, activity=ACTIVITY, seconds=40)
-    dataset = _build(repo, T0, 30, dt_ms=200)
+    dataset = asyncio.run(build_dataset(repo, T0, 30, dt_ms=200, sizes=SIZES))
 
     # Rebuild each level from the raw rows, without the code under test.
     times = [T0 + timedelta(milliseconds=200 * i) for i in range(152)]
@@ -64,6 +50,9 @@ def test_samples_match_the_recorded_levels() -> None:
             ]
 
     assert len(dataset) == 151 * 2 * 4 * 2
+    assert {sample.side for sample in dataset.samples} == {OrderSide.BUY, OrderSide.SELL}
+    noon = dataset.samples[0]
+    assert (noon.tod_sin, noon.tod_cos) == pytest.approx((0.0, -1.0))
     for sample in dataset.samples[::7]:
         step = times.index(sample.ts)
         path = history[sample.side, sample.delta_ticks][step:]
@@ -92,7 +81,7 @@ def test_memory_does_not_grow_with_the_depth_of_the_book() -> None:
     record_queue_market(repo, activity=ACTIVITY, seconds=60, levels=5_000)
     tracemalloc.start()
     try:
-        dataset = _build(repo, T0, 60, dt_ms=100)
+        dataset = asyncio.run(build_dataset(repo, T0, 60, dt_ms=100, sizes=SIZES))
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
@@ -110,7 +99,7 @@ def test_a_reconnection_splits_the_window() -> None:
     )
     # As recorded live: the new snapshot is stored after the first diffs that follow it.
     repo.snapshots[1]["ts_snapshot"] = resumed + timedelta(milliseconds=350)
-    dataset = _build(repo, T0, 38, dt_ms=100)
+    dataset = asyncio.run(build_dataset(repo, T0, 38, dt_ms=100, sizes=SIZES))
     covered = {sample.ts for sample in dataset.samples}
     assert min(covered) == T0
     assert max(covered) > resumed + timedelta(seconds=15)
@@ -125,6 +114,7 @@ def test_a_reconnection_splits_the_window() -> None:
 def test_a_moving_market_keeps_its_levels() -> None:
     repo = MemoryRepository()
     record_market(repo, seconds=20)
-    dataset = _build(repo, T0, 15, dt_ms=500)
+    dataset = asyncio.run(build_dataset(repo, T0, 15, dt_ms=500, sizes=SIZES))
+    assert len(dataset) == 31 * 2 * 4 * 2
     assert {sample.delta_ticks for sample in dataset.samples} == {0, 1, 2, 3}
     assert all(sample.queue_ahead > 0 for sample in dataset.samples)

@@ -35,7 +35,6 @@ class PriceLevels(Dict[float, float]):
     def __reduce__(self) -> Tuple[Any, ...]:
         return type(self), (dict(self),)
 
-    # --- Changes -------------------------------------------------------------
     def __setitem__(self, price: float, quantity: float) -> None:
         if self._index is not None and price not in self:
             insort(self._index, (price, self._next_rank), key=_price)
@@ -72,7 +71,6 @@ class PriceLevels(Dict[float, float]):
         self.update(other)
         return self
 
-    # --- Ordered lookups -----------------------------------------------------
     def lowest(self) -> float | None:
         index = self._ordered()
         return index[0][0] if index else None
@@ -119,7 +117,6 @@ class OrderBook:
             value = PriceLevels(value)
         super().__setattr__(name, value)
 
-    # --- L1 helpers (legacy) -------------------------------------------------
     def update_bid(self, price: float, quantity: float) -> None:
         if quantity <= 0:
             self.bids.pop(price, None)
@@ -140,12 +137,6 @@ class OrderBook:
         price = self.asks.lowest()
         return None if price is None else (price, self.asks[price])
 
-    def ladder(self, depth: int = 5) -> dict[str, List[Tuple[float, float]]]:
-        bids = sorted(self.bids.items(), key=lambda x: x[0], reverse=True)[:depth]
-        asks = sorted(self.asks.items(), key=lambda x: x[0])[:depth]
-        return {"bids": bids, "asks": asks}
-
-    # --- L2 helpers ----------------------------------------------------------
     def apply_snapshot(
         self,
         *,

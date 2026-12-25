@@ -20,7 +20,6 @@ from research.fill_edge.simulator import (
     HORIZONS_MS,
     OFF,
     QUOTE,
-    TRADES_ONLY,
     Quoter,
     gate,
     gross_pnl,
@@ -295,15 +294,3 @@ def summarise(rows: pl.DataFrame, fee_bps: float, *, seed: int = 0) -> pl.DataFr
 def _pool(workers: int) -> ProcessPoolExecutor:
     # The default start method of Linux can hang once polars has been used in the parent.
     return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
-
-
-__all__ = [
-    "HELD_OUT",
-    "TRADES_ONLY",
-    "TRAIN",
-    "VALIDATION",
-    "Setting",
-    "replay",
-    "summarise",
-    "train",
-]

@@ -22,7 +22,7 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 4. Stream live depth+BBO/trades: `python -m scripts.run_ingest_binance_ws --symbols BTCUSDC --verbose` (add more symbols with repeated `--symbols`). The process persists snapshots, diffs, BBO, and aggTrades into Postgres (`md_*` tables).
 5. Run the paper engine (no strategy): `python -m scripts.run_paper_engine --symbol BTCUSDC --attach-stream`. The event bus is in-process, so without `--attach-stream` the engine receives no market data.
 6. Optional – run the AS loop on top: `python -m scripts.run_mm_as --symbol BTCUSDC`. Orders and fills produced by the paper engine are now stored in `mm.orders`/`mm.fills`, and any completed auto-calibration writes the latest parameters to `mm.mm_params`.
-7. Observe periodic PnL prints and adapt the strategy parameters under `configs/strategy.yml` or the controller.
+7. Observe periodic PnL prints and adapt the strategy parameters under `configs/strategy/as.yml` or the controller.
 
 ## Replay
 `make replay FROM=2025-01-01T12:00:00Z TO=2025-01-01T13:00:00Z` runs the strategy on data stored by the ingestion process. The replay uses only recorded data and never calls the exchange.
@@ -50,4 +50,4 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 - Coverage gate: `make test-ci` leaves out tests marked `slow` and requires 80% on `strategy/` and `simulator/`. `make test-slow` runs the others. CI runs both, `make lint` and `make test-db`.
 
 ## Not implemented
-These raise an error instead of pretending to work: historical backfill (`make backfill`), gamma auto-tuning, Poisson intensity calibration and the spread PI controller. `make autocal` is the working calibration.
+Historical backfill (`make backfill`) raises an error instead of pretending to work. `make autocal` is the working calibration.

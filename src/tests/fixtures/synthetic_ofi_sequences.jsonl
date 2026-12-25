@@ -1,3 +1,0 @@
-{"delta_ticks": 1, "spread_ticks": 2, "depth_lvl": 1.5, "depth_side": 5.0, "ofi": 0.5, "imbalance": 0.7, "sigma": 0.01, "tod": 0.25}
-{"delta_ticks": 3, "spread_ticks": 4, "depth_lvl": 2.0, "depth_side": 6.0, "ofi": -0.4, "imbalance": 0.3, "sigma": 0.02, "tod": 0.5}
-{"delta_ticks": 0.5, "spread_ticks": 1, "depth_lvl": 1.0, "depth_side": 4.0, "ofi": 0.8, "imbalance": 0.8, "sigma": 0.015, "tod": 0.8}

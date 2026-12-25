@@ -38,7 +38,7 @@ def _expand(value: str | None) -> str | None:
     return os.path.expandvars(value)
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def parse_datetime(value: Any) -> datetime | None:
     if value in (None, "", 0):
         return None
     if isinstance(value, datetime):
@@ -100,9 +100,6 @@ class AppConfig(BaseSettings):
 
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
 
-    app_env: str = Field(default="dev", alias="APP_ENV")
-    timezone: str = Field(default="UTC", alias="APP_TIMEZONE")
-
     replay_speed: float = Field(default=1.0, alias="REPLAY_SPEED")
     replay_from: datetime | None = Field(default=None, alias="REPLAY_FROM")
     replay_to: datetime | None = Field(default=None, alias="REPLAY_TO")
@@ -136,7 +133,7 @@ class AppConfig(BaseSettings):
     @field_validator("replay_from", "replay_to", mode="before")
     @classmethod
     def _parse_replay_bounds(cls, value: Any) -> datetime | None:
-        return _parse_datetime(value)
+        return parse_datetime(value)
 
     @field_validator("deterministic", "db_enabled", mode="before")
     @classmethod
@@ -218,7 +215,6 @@ class Settings(BaseSettings):
         default_factory=lambda: get_app_config().db_enabled,
         validation_alias=AliasChoices("DB_ENABLED", "db_enabled"),
     )
-    log_level: str = Field(default="INFO")
     venue_config: dict[str, Any] = Field(default_factory=dict)
     symbol_meta: dict[str, Any] = Field(default_factory=dict)
     paper: dict[str, Any] = Field(default_factory=dict)
@@ -276,4 +272,5 @@ __all__ = [
     "ensure_async_driver",
     "get_app_config",
     "load_config",
+    "parse_datetime",
 ]

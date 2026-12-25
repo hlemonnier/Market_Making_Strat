@@ -37,7 +37,6 @@ def test_deep_depth_updates_do_not_move_the_top_of_book() -> None:
             symbol=SYMBOL,
             venue=VENUE,
             ts_event=T0,
-            ts_ingest=T0,
             payload={"bids": [[100.0, 1.0], [99.0, 9.0]], "asks": [[100.1, 2.0]]},
         )
     )

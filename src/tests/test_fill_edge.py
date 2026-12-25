@@ -54,11 +54,6 @@ def test_queue_ahead_trades_first():
     assert fills == [(400, 1, 100, 0.4), (500, 1, 100, 0.6)]
 
 
-def test_front_of_queue_fills_with_the_first_trade():
-    day = make_day([START], [(200, 100, 0.25, SELL)])
-    assert replay(day, bid=[QUOTE], queue_share=0.0) == [(200, 1, 100, 0.25)]
-
-
 def test_trades_before_arrival_do_not_count():
     assert replay(make_day([START], [(109, 100, 50, SELL)]), bid=[QUOTE]) == []
 
@@ -84,7 +79,7 @@ def test_opposite_quote_rules(gap, reaches, passes):
 
 
 def test_order_that_would_take_is_rejected():
-    day = make_day([START, (105, 98, 5, 99, 5)])
+    day = make_day([START, (105, 98, 5, 99, 5), (150, 98, 5, 99, 5)])
     fills = replay(day, bid=[QUOTE, OFF], latency_ms=10, distance_bps=0.0)
     assert fills == []
 

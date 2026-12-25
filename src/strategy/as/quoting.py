@@ -26,9 +26,7 @@ class QuoteCandidate:
     price: float
     quantity: float
     delta_ticks: int
-    reservation: float | None = None
-    half_spread: float | None = None
-    metadata: dict[str, float | str] | None = None
+    ev_bps: float = 0.0
 
 
 def reservation_price(
@@ -50,11 +48,7 @@ def reservation_price(
     sigma_abs = max(sigma_abs, 0.0)
     shift = inventory * gamma * (sigma_abs**2) * tau
     max_shift = config.max_shift_ticks * config.tick_size
-    if shift > max_shift:
-        shift = max_shift
-    elif shift < -max_shift:
-        shift = -max_shift
-    return mid - shift
+    return mid - min(max(shift, -max_shift), max_shift)
 
 
 def optimal_half_spread(
@@ -78,11 +72,7 @@ def optimal_half_spread(
 
     min_spread = config.min_spread_ticks * config.tick_size
     max_spread = config.max_spread_ticks * config.tick_size
-    if half_spread < min_spread:
-        half_spread = min_spread
-    elif half_spread > max_spread:
-        half_spread = max_spread
-    return half_spread
+    return min(max(half_spread, min_spread), max_spread)
 
 
 def make_quote_candidates(
@@ -93,7 +83,6 @@ def make_quote_candidates(
     half_spread: float,
     config: QuoteConfig,
     custom_prices: Mapping[OrderSide, float] | None = None,
-    metadata: Mapping[OrderSide, Mapping[str, float | str]] | None = None,
 ) -> Iterable[QuoteCandidate]:
     """Build quantised quote candidates for each side."""
 
@@ -118,15 +107,11 @@ def make_quote_candidates(
         else:
             delta_raw = (price_q - reservation) / tick
         delta_ticks = max(int(round(delta_raw)), 0)
-        meta = metadata.get(side) if metadata else None
         yield QuoteCandidate(
             side=side,
             price=price_q,
             quantity=qty_q,
             delta_ticks=delta_ticks,
-            reservation=reservation,
-            half_spread=half_spread,
-            metadata=dict(meta) if meta is not None else None,
         )
 
 

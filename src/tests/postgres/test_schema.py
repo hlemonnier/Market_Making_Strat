@@ -18,8 +18,6 @@ from data.storage import models as m
 from data.storage.repo import MarketDataRepository
 from tests.postgres.conftest import MIGRATIONS, Database
 
-pytestmark = pytest.mark.postgres
-
 
 def _describe(connection: Connection, table: str) -> dict[str, Any]:
     inspector = inspect(connection)

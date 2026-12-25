@@ -202,20 +202,6 @@ class LatencyConfig:
 
 
 @dataclass(slots=True)
-class PeggingConfig:
-    mode: str
-    min_spread_ticks: int
-
-    @classmethod
-    def from_mapping(cls, data: Mapping[str, Any] | None) -> "PeggingConfig":
-        data = data or {}
-        return cls(
-            mode=str(data.get("mode", "none")).strip().lower(),
-            min_spread_ticks=_int(data.get("min_spread_ticks"), 1),
-        )
-
-
-@dataclass(slots=True)
 class V15Config:
     replace: ReplaceConfig
     skew: SkewConfig
@@ -225,7 +211,6 @@ class V15Config:
     killswitch: KillSwitchV15Config
     toxicity: ToxicityConfig
     latency: LatencyConfig
-    pegging: PeggingConfig
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any] | None) -> "V15Config":
@@ -239,7 +224,6 @@ class V15Config:
             killswitch=KillSwitchV15Config.from_mapping(data.get("killswitch")),
             toxicity=ToxicityConfig.from_mapping(data.get("toxicity")),
             latency=LatencyConfig.from_mapping(data.get("latency")),
-            pegging=PeggingConfig.from_mapping(data.get("pegging")),
         )
 
 
@@ -254,5 +238,4 @@ __all__ = [
     "KillSwitchV15Config",
     "ToxicityConfig",
     "LatencyConfig",
-    "PeggingConfig",
 ]

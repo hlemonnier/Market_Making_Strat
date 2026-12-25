@@ -47,6 +47,12 @@ class AutoCalResult:
     A: float
     k: float
 
+    def __str__(self) -> str:
+        return (
+            f"gamma={self.gamma:.6f}, tau={self.tau:.2f}s, "
+            f"spread_scale={self.spread_scale:.3f}, sigma={self.sigma:.5f}"
+        )
+
 
 class ASAutoCalibrator:
     """Derive (gamma, tau, spread_scale) from exposures and volatility observations."""

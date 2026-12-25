@@ -29,9 +29,6 @@ class TapeQueue:
     def leave(self, order_id: str) -> None:
         self._ahead.pop(order_id, None)
 
-    def ahead(self, order_id: str) -> float | None:
-        return self._ahead.get(order_id)
-
     def observe(self, order: Order, displayed: float | None) -> None:
         """Take the quantity now displayed at the price of ``order`` into account."""
 
