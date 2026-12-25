@@ -1,5 +1,5 @@
 """Analytics and KPI helpers."""
 
-from .kpi import KPIAggregator, KPISummary
+from .kpi import KPIAggregator
 
-__all__ = ["KPIAggregator", "KPISummary"]
+__all__ = ["KPIAggregator"]
