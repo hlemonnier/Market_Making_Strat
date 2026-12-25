@@ -36,9 +36,7 @@ Row = Mapping[str, Any]
 # Events
 # ---------------------------------------------------------------------------
 def _event(kind: EventType, ts: datetime, payload: dict[str, object]) -> MarketDataEvent:
-    return MarketDataEvent(
-        type=kind, symbol=SYMBOL, venue=VENUE, ts_event=ts, ts_ingest=ts, payload=payload
-    )
+    return MarketDataEvent(type=kind, symbol=SYMBOL, venue=VENUE, ts_event=ts, payload=payload)
 
 
 def depth(
@@ -106,7 +104,7 @@ def make_fill(
     liquidity: Literal["maker", "taker"] = "maker",
     ts: datetime = T0,
 ) -> Fill:
-    return Fill("o", SYMBOL, VENUE, side, price, quantity, fee, liquidity, ts, ts)
+    return Fill("o", SYMBOL, VENUE, side, price, quantity, fee, liquidity, ts)
 
 
 def feature_snapshot(mid: float = 100.0, **overrides: Any) -> Any:

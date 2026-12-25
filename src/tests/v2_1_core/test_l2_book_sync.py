@@ -93,7 +93,6 @@ def _snapshot_event(update_id: int) -> MarketDataEvent:
         symbol=SYMBOL,
         venue=VENUE,
         ts_event=T0,
-        ts_ingest=T0,
         payload={"last_update_id": update_id, "bids": BIDS, "asks": ASKS},
     )
 

@@ -129,7 +129,6 @@ async def test_run_with_its_trading_activity(repo: MarketDataRepository) -> None
         fee=0.0014400002,
         liquidity="maker",
         ts_event=at(2),
-        ts_ingest=at(2),
     )
     await repo.insert_fill(fill, run_id=str(run))
     await repo.insert_fill(replace(fill, ts_event=at(1)), run_id=str(run))

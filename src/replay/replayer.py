@@ -238,7 +238,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={"last_update_id": book.last_update_id, "bids": bids, "asks": asks},
         )
         await self.bus.publish("market_data", event)
@@ -268,7 +267,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "first_update_id": row["u_from"],
                 "final_update_id": row["u_to"],
@@ -296,7 +294,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "price": float(row["px"]),
                 "quantity": float(row["sz"]),
@@ -324,7 +321,6 @@ class MarketDataReplayer:
             symbol=symbol,
             venue=self.settings.venue_key,
             ts_event=ts,
-            ts_ingest=ts,
             payload={
                 "bid_price": float(row["bid"]),
                 "bid_qty": float(row["bid_sz"]),

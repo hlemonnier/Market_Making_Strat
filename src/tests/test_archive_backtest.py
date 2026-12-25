@@ -122,7 +122,7 @@ def test_summary_matches_hand_computed_values() -> None:
     order = make_order("o", OrderSide.BUY, 2.0, 99.0)
     order.mark_working(T0)
     order.mark_filled(2.0, T0 + timedelta(seconds=100))
-    fill = Fill("o", SYMBOL, VENUE, OrderSide.BUY, 99.0, 2.0, 0.1, "maker", ts, ts)
+    fill = Fill("o", SYMBOL, VENUE, OrderSide.BUY, 99.0, 2.0, 0.1, "maker", ts)
     summary = Backtest(quotes=quotes, fills=[fill], orders={"o": order}).summary()
 
     fee_bps = 0.1 / 198 * 1e4

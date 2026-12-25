@@ -23,7 +23,6 @@ class MarketDataEvent:
     symbol: str
     venue: str
     ts_event: datetime
-    ts_ingest: datetime
     payload: dict[str, object] = field(default_factory=dict)
 
 
@@ -130,7 +129,6 @@ class Fill:
     fee: float
     liquidity: Literal["maker", "taker"]
     ts_event: datetime
-    ts_ingest: datetime
     source: Optional[str] = None
     run_id: Optional[str] = None
 

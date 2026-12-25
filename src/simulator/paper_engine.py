@@ -318,7 +318,6 @@ class PaperEngine:
                 fee=self.risk.fee(price=price, quantity=qty, liquidity=liquidity),
                 liquidity=liquidity,
                 ts_event=ts,
-                ts_ingest=ts,
                 source=self.source,
                 run_id=order.run_id,
             )
