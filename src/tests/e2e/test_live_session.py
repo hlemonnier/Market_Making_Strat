@@ -89,7 +89,7 @@ def _rest(request: httpx.Request) -> httpx.Response:
 
 
 @pytest.fixture(autouse=True)
-def _offline(monkeypatch: pytest.MonkeyPatch):
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
     client = httpx.AsyncClient
 
     def offline_client(**kwargs: Any) -> httpx.AsyncClient:
@@ -103,8 +103,6 @@ def _offline(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("data.binance.ws_stream.connect", connect)
     monkeypatch.setenv("SYMBOLS", SYMBOL)
     without_hazard_fit(monkeypatch)
-    get_app_config.cache_clear()
-    yield
     get_app_config.cache_clear()
 
 

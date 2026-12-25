@@ -44,7 +44,7 @@ SECONDS = 60
 
 
 @pytest.fixture(autouse=True)
-def _offline(monkeypatch: pytest.MonkeyPatch):
+def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_network(*_: Any, **__: Any) -> None:
         raise AssertionError("a replay must not call the exchange")
 
@@ -53,8 +53,6 @@ def _offline(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DETERMINISTIC", "1")
     monkeypatch.setenv("GLOBAL_SEED", "7")
     without_hazard_fit(monkeypatch)
-    get_app_config.cache_clear()
-    yield
     get_app_config.cache_clear()
 
 

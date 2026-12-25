@@ -1,17 +1,10 @@
-"""Test configuration ensuring project sources are importable from any cwd."""
+"""Default environment of every test."""
 
 from __future__ import annotations
-
-import sys
-from pathlib import Path
 
 import pytest
 
 from core.config import get_app_config
-
-SRC_PATH = Path(__file__).resolve().parents[2] / "src"
-if str(SRC_PATH) not in sys.path:
-    sys.path.insert(0, str(SRC_PATH))
 
 
 @pytest.fixture(autouse=True)
