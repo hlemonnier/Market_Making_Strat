@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+import importlib
 import os
 import signal
 import sys
@@ -11,28 +11,6 @@ from collections import deque
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
-
-try:
-    from rich import box
-    from rich.console import Console
-    from rich.panel import Panel
-    from rich.table import Table
-    from rich.text import Text
-    from rich.theme import Theme
-
-    RICH_AVAILABLE = True
-except ImportError:  # pragma: no cover - optional dependency
-    Console = None  # type: ignore[assignment]
-    Table = None  # type: ignore[assignment]
-    Panel = None  # type: ignore[assignment]
-    Text = None  # type: ignore[assignment]
-    Theme = None  # type: ignore[assignment]
-    box = None  # type: ignore[assignment]
-    RICH_AVAILABLE = False
-
-
-import importlib
 
 import typer
 
@@ -40,7 +18,7 @@ from accounting.reporting import MultiSessionAccounting
 from analytics import KPIAggregator
 from calibration.as_autocal import ASAutoCalibrator
 from core.clock import Clock, LiveClock, ReplayClock
-from core.config import AppConfig, Settings, get_app_config
+from core.config import AppConfig, Settings, get_app_config, parse_datetime
 from core.eventbus import EventBus
 from core.run import RunManager
 from core.types import MarketMessage, OrderSide
@@ -59,40 +37,6 @@ load_strategy_config = getattr(_as_module, "load_strategy_config")
 
 app = typer.Typer(help="Run the AS strategy loop with the paper engine.")
 
-if RICH_AVAILABLE:
-    CHARM_THEME = Theme(
-        {
-            "charm.title": "bold green",
-            "charm.subtitle": "green",
-            "charm.label": "#a0a0a0",
-            "charm.value": "white",
-            "charm.hint": "#6e6e6e",
-            "charm.info": "green",
-            "charm.success": "bold green",
-            "charm.warn": "yellow",
-            "charm.error": "bold red",
-            "charm.border": "#3b7f59",
-        }
-    )
-    charm_console = Console(theme=CHARM_THEME, highlight=False, soft_wrap=True)
-else:
-    CHARM_THEME = None
-    charm_console = None
-
-
-def _parse_iso8601(value: str | None) -> Optional[datetime]:
-    if value in (None, ""):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError as exc:  # pragma: no cover - CLI validation guard
-        raise typer.BadParameter(f"Invalid ISO timestamp: {value}") from exc
-
 
 @app.command()
 def main(
@@ -108,14 +52,18 @@ def main(
         "--stream/--no-stream",
         help="Attach live Binance websocket (disable when replaying from storage).",
     ),
-    from_ts: str | None = typer.Option(
+    from_ts: datetime | None = typer.Option(
         None,
         "--from-ts",
+        parser=parse_datetime,
+        metavar="<str>",
         help="ISO start timestamp for replay mode (requires --no-stream).",
     ),
-    to_ts: str | None = typer.Option(
+    to_ts: datetime | None = typer.Option(
         None,
         "--to-ts",
+        parser=parse_datetime,
+        metavar="<str>",
         help="ISO end timestamp for replay mode (requires --no-stream).",
     ),
     replay_speed: float = typer.Option(
@@ -201,16 +149,14 @@ def main(
             await ws_stream.load_symbol_filters()
         else:
             clock = replay_clock = ReplayClock()
-            from_dt = _parse_iso8601(from_ts)
-            to_dt = _parse_iso8601(to_ts)
             update_data: dict[str, object] = {
                 "symbols": [effective_symbol],
                 "replay_speed": replay_speed,
             }
-            if from_dt is not None:
-                update_data["replay_from"] = from_dt
-            if to_dt is not None:
-                update_data["replay_to"] = to_dt
+            if from_ts is not None:
+                update_data["replay_from"] = from_ts
+            if to_ts is not None:
+                update_data["replay_to"] = to_ts
             app_cfg: AppConfig = settings.app.model_copy(update=update_data)
             # run_manager has already registered this session.
             replayer = MarketDataReplayer(
@@ -221,7 +167,7 @@ def main(
                 register_run=False,
                 clock=replay_clock,
             )
-            run_manager.update_stats(replay={"from": from_dt, "to": to_dt, "speed": replay_speed})
+            run_manager.update_stats(replay={"from": from_ts, "to": to_ts, "speed": replay_speed})
         run_manager.update_stats(
             tick_size=settings.symbol_meta.get("tick_size"), hazard_mode=app_cfg.hazard_mode
         )
@@ -240,41 +186,17 @@ def main(
             clock=clock,
         )
 
-        loop = asyncio.get_running_loop()
         log_buffer: deque[str] = deque(maxlen=50)
         update_event = asyncio.Event()
 
-        def _append_log(message: str) -> None:
-            if loop.is_closed():
-                return
-
-            timestamp = datetime.now().strftime("%H:%M:%S")
-            entry = f"[{timestamp}] {message}"
-
-            def _do_append() -> None:
-                log_buffer.append(entry)
-                update_event.set()
-
-            loop.call_soon_threadsafe(_do_append)
-
-        class _BufferLogHandler(logging.Handler):
-            def emit(self, record: logging.LogRecord) -> None:
-                msg = self.format(record)
-                _append_log(msg)
-
-        log_handler = _BufferLogHandler()
-        log_handler.setLevel(logging.INFO)
-        log_handler.setFormatter(logging.Formatter("%(message)s"))
-        session_logger = logging.getLogger("mm_session")
-        session_logger.handlers.clear()
-        session_logger.addHandler(log_handler)
-        session_logger.setLevel(logging.INFO)
-        session_logger.propagate = False
+        def _log(message: str) -> None:
+            log_buffer.append(f"[{datetime.now():%H:%M:%S}] {message}")
+            update_event.set()
 
         GREEN_DOT = "\033[32m●\033[0m"
         RED_DOT = "\033[31m●\033[0m"
 
-        session_logger.info(f"Session started for {effective_symbol}")
+        _log(f"Session started for {effective_symbol}")
 
         autocal_task: asyncio.Task[None] | None = None
         # Calibration reads the latest market and stores parameters for live sessions.
@@ -292,14 +214,7 @@ def main(
                 while True:
                     result = await calibrator.run()
                     if result is not None:
-                        session_logger.info(
-                            "[autocal] gamma={:.6f}, tau={:.2f}s, spread_scale={:.3f}, sigma={:.5f}".format(
-                                result.gamma,
-                                result.tau,
-                                result.spread_scale,
-                                result.sigma,
-                            )
-                        )
+                        _log(f"[autocal] {result}")
                     await asyncio.sleep(max(effective_autocal_interval, 1))
 
             autocal_task = asyncio.create_task(_autocal_loop(), name="autocal")
@@ -315,9 +230,7 @@ def main(
         async def _log_fill(fill):
             dot = GREEN_DOT if fill.side is OrderSide.BUY else RED_DOT
             liquidity = (fill.liquidity or "").upper()
-            session_logger.info(
-                f"{dot} Fill {fill.quantity:.4f} {fill.symbol} @ {fill.price:.2f} ({liquidity})"
-            )
+            _log(f"{dot} Fill {fill.quantity:.4f} {fill.symbol} @ {fill.price:.2f} ({liquidity})")
 
         bus.subscribe("fills", _log_fill)
 
@@ -391,13 +304,10 @@ def main(
                 logs = list(log_buffer)
                 return summary, table_lines, logs
 
-            clear_prefix = "\033[2J\033[H" if use_live_display else ""
-
             def emit(summary: str, table_lines: list[str], logs: list[str]) -> None:
                 nonlocal prev_summary, prev_table_sig, prev_logs_len
                 if use_live_display:
-                    if clear_prefix:
-                        sys.stdout.write(clear_prefix)
+                    sys.stdout.write("\033[2J\033[H")
                     lines = [summary, "", *table_lines, "", "Logs:", *logs]
                     sys.stdout.write("\n".join(lines))
                     sys.stdout.write("\n")
@@ -517,11 +427,7 @@ def main(
                 task.cancel()
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        errors = [
-            exc
-            for exc in results
-            if isinstance(exc, Exception) and not isinstance(exc, asyncio.CancelledError)
-        ]
+        errors = [exc for exc in results if isinstance(exc, Exception)]
 
         if ws_stream is not None:
             await ws_stream.stop()
@@ -531,24 +437,9 @@ def main(
         except Exception as exc:
             errors.append(exc)
 
-        engine_metrics: dict[str, object] = {}
-        if hasattr(engine, "metrics_snapshot"):
-            try:
-                engine_metrics = engine.metrics_snapshot()
-            except Exception:  # pragma: no cover - defensive metrics collection
-                engine_metrics = {}
-
-        controller_metrics = controller.metrics_snapshot()
-        runtime_stats: dict[str, object] = {}
-        runtime_stats.update(controller_metrics)
-        hazard_cfg = (
-            strat_cfg.get("hazard", {}) if isinstance(strat_cfg.get("hazard"), dict) else {}
-        )
-        hazard_kpi_enabled = bool(hazard_cfg.get("kpi_enabled", True))
-        if engine_metrics:
-            runtime_stats.update({k: v for k, v in engine_metrics.items() if k != "hazard"})
-            if "hazard" in engine_metrics and hazard_kpi_enabled:
-                runtime_stats["hazard"] = engine_metrics["hazard"]
+        runtime_stats = {**controller.metrics_snapshot(), **engine.metrics_snapshot()}
+        if not strat_cfg.get("hazard", {}).get("kpi_enabled", True):
+            del runtime_stats["hazard"]
 
         if errors:
             runtime_stats.setdefault("issues", []).extend(str(err) for err in errors)

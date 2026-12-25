@@ -12,7 +12,7 @@ import typer
 from calibration.dataset_builder import HazardDatasetBuilder
 from calibration.hazard_eval import HazardEvaluator, compare_models
 from calibration.hazard_fit import HazardFitter
-from core.config import Settings
+from core.config import Settings, parse_datetime
 from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 
@@ -23,17 +23,6 @@ SIZE_PRESETS: Dict[str, Dict[str, float]] = {
     "small": {"small": 0.2},
     "mid": {"mid": 0.5},
 }
-
-
-def _parse_datetime(value: str | None) -> datetime | None:
-    if value in (None, ""):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    return datetime.fromisoformat(text)
 
 
 async def run_pipeline(
@@ -137,8 +126,12 @@ def main(
     mode: str = typer.Option(
         "fit", help="Pipeline mode", case_sensitive=False, rich_help_panel="Modes"
     ),
-    start: str = typer.Option(..., "--from", help="Start time ISO8601 (UTC)"),
-    end: str = typer.Option(..., "--to", help="End time ISO8601 (UTC)"),
+    start: datetime = typer.Option(
+        ..., "--from", parser=parse_datetime, metavar="<str>", help="Start time ISO8601 (UTC)"
+    ),
+    end: datetime = typer.Option(
+        ..., "--to", parser=parse_datetime, metavar="<str>", help="End time ISO8601 (UTC)"
+    ),
     dt_ms: int = typer.Option(None, help="Sampling window in milliseconds"),
     deltas: str = typer.Option("0,1,2,3", help="Comma-separated tick deltas"),
     size_set: str = typer.Option("default", help="Size profile preset (default/small/mid)"),
@@ -148,11 +141,6 @@ def main(
     ),
 ) -> None:
     symbol = symbol.upper()
-    start_ts = _parse_datetime(start)
-    end_ts = _parse_datetime(end)
-    if start_ts is None or end_ts is None:
-        raise typer.BadParameter("--from/--to must be valid ISO timestamps")
-
     deltas_tuple = tuple(int(item.strip()) for item in deltas.split(",") if item.strip())
     if not deltas_tuple:
         raise typer.BadParameter("At least one delta required")
@@ -174,8 +162,8 @@ def main(
                 repo=repo,
                 persistence=persistence,
                 symbol=symbol,
-                start=start_ts,
-                end=end_ts,
+                start=start,
+                end=end,
                 dt_ms=int(sampling),
                 deltas=deltas_tuple,
                 size_profiles=dict(size_profiles),

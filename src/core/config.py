@@ -38,7 +38,7 @@ def _expand(value: str | None) -> str | None:
     return os.path.expandvars(value)
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def parse_datetime(value: Any) -> datetime | None:
     if value in (None, "", 0):
         return None
     if isinstance(value, datetime):
@@ -136,7 +136,7 @@ class AppConfig(BaseSettings):
     @field_validator("replay_from", "replay_to", mode="before")
     @classmethod
     def _parse_replay_bounds(cls, value: Any) -> datetime | None:
-        return _parse_datetime(value)
+        return parse_datetime(value)
 
     @field_validator("deterministic", "db_enabled", mode="before")
     @classmethod
@@ -276,4 +276,5 @@ __all__ = [
     "ensure_async_driver",
     "get_app_config",
     "load_config",
+    "parse_datetime",
 ]
