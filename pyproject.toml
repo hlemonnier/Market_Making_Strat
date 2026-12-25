@@ -63,9 +63,7 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
 pythonpath = ["src"]
 markers = [
-  "asyncio: mark asyncio-based tests",
   "slow: mark slow end-to-end suites excluded from default CI",
-  "postgres: execute SQL on the server named by MM_TEST_DATABASE_URL",
 ]
 
 [tool.coverage.run]

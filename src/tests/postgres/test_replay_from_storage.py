@@ -29,7 +29,6 @@ from tests.offline_market import (
 from tests.postgres.conftest import Database
 
 mm_cli = importlib.import_module("scripts.mm_cli")
-pytestmark = pytest.mark.postgres
 
 
 def _store(recording: MemoryRepository) -> None:

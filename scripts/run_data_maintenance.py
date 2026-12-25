@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Iterable
 
 import typer
 from sqlalchemy import text
@@ -14,13 +12,6 @@ from core.config import get_app_config
 from data.storage.db import create_async_engine
 
 app = typer.Typer(help="Data engineering tasks for market data storage.")
-
-
-@dataclass(slots=True)
-class _TableWindow:
-    table: str
-    column: str
-    days: int
 
 
 def _iso_start_end(target: date) -> tuple[str, str]:
@@ -57,26 +48,23 @@ def retention(
 ) -> None:
     """Purge aged rows according to the agreed retention policy."""
 
-    windows: Iterable[_TableWindow] = (
-        _TableWindow("mm.md_bbo", "ts", md_bbo_days),
-        _TableWindow("mm.md_l2_diff", "ts", md_l2_diff_days),
-        _TableWindow("mm.mm_exposures", "ts_end", mm_exposures_days),
+    windows = (
+        ("mm.md_bbo", "ts", md_bbo_days),
+        ("mm.md_l2_diff", "ts", md_l2_diff_days),
+        ("mm.mm_exposures", "ts_end", mm_exposures_days),
     )
 
     async def _purge() -> None:
         app_cfg = get_app_config()
         engine = create_async_engine(app_cfg.async_database_url)
         async with engine.begin() as conn:
-            for window in windows:
-                days = max(window.days, 0)
+            for table, column, days in windows:
+                days = max(days, 0)
                 stmt = text(
-                    f"DELETE FROM {window.table} "
-                    f"WHERE {window.column} < now() - make_interval(days => :days)"
+                    f"DELETE FROM {table} " f"WHERE {column} < now() - make_interval(days => :days)"
                 )
                 result = await conn.execute(stmt, {"days": days})
-                typer.echo(
-                    f"{window.table}: removed {result.rowcount or 0} rows older than {days} days"
-                )
+                typer.echo(f"{table}: removed {result.rowcount or 0} rows older than {days} days")
         await engine.dispose()
 
     asyncio.run(_purge())

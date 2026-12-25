@@ -23,7 +23,7 @@ from data.storage.repo import MarketDataRepository
 from data.storage.repo_hazard import HazardPersistence
 from tests.offline_market import SYMBOL, T0, VENUE, make_order
 
-pytestmark = [pytest.mark.postgres, pytest.mark.asyncio]
+pytestmark = pytest.mark.asyncio
 
 
 def at(seconds: float) -> datetime:

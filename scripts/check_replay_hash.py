@@ -17,18 +17,12 @@ _RUN_IDENTIFIERS = {"id", "order_id", "run_id"}
 app = typer.Typer(help="Compare nightly replay artefacts against a stored baseline hash.")
 
 
-def _hash_bytes(payload: bytes) -> str:
-    digest = hashlib.sha256()
-    digest.update(payload)
-    return digest.hexdigest()
-
-
 def _hash_summary(summary_path: Path) -> str:
     data = json.loads(summary_path.read_text(encoding="utf-8"))
     pnl_section = data.get("pnl", {})
     # Canonicalise JSON to keep hash stable across key ordering differences.
     payload = json.dumps(pnl_section, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return _hash_bytes(payload.encode("utf-8"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _hash_fills(path: Path) -> str:
@@ -39,7 +33,7 @@ def _hash_fills(path: Path) -> str:
             {key: value for key, value in row.items() if key not in _RUN_IDENTIFIERS}
             for row in csv.DictReader(fh)
         ]
-    return _hash_bytes(json.dumps(rows, sort_keys=True).encode("utf-8"))
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _load_baseline(path: Path) -> Dict[str, object] | None:

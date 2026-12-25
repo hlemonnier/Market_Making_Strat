@@ -23,7 +23,6 @@ from tests.postgres.conftest import Database
 from tests.postgres.test_replay_from_storage import _store
 
 run_hazard_offline = importlib.import_module("scripts.run_hazard_offline")
-pytestmark = pytest.mark.postgres
 
 
 def test_fit_then_evaluate_from_the_command_line(
