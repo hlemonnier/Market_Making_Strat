@@ -100,9 +100,6 @@ class AppConfig(BaseSettings):
 
     database_url: str | None = Field(default=None, alias="DATABASE_URL")
 
-    app_env: str = Field(default="dev", alias="APP_ENV")
-    timezone: str = Field(default="UTC", alias="APP_TIMEZONE")
-
     replay_speed: float = Field(default=1.0, alias="REPLAY_SPEED")
     replay_from: datetime | None = Field(default=None, alias="REPLAY_FROM")
     replay_to: datetime | None = Field(default=None, alias="REPLAY_TO")
@@ -218,7 +215,6 @@ class Settings(BaseSettings):
         default_factory=lambda: get_app_config().db_enabled,
         validation_alias=AliasChoices("DB_ENABLED", "db_enabled"),
     )
-    log_level: str = Field(default="INFO")
     venue_config: dict[str, Any] = Field(default_factory=dict)
     symbol_meta: dict[str, Any] = Field(default_factory=dict)
     paper: dict[str, Any] = Field(default_factory=dict)

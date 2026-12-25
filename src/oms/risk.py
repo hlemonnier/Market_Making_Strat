@@ -19,7 +19,6 @@ class RiskManager:
         min_notional_buffer: float,
         maker_fee_bps: float,
         taker_fee_bps: float,
-        enforce_bands: bool = False,
     ) -> None:
         self.lot_size = lot_size or 1e-12
         self.tick_size = tick_size or 1e-12
@@ -28,7 +27,6 @@ class RiskManager:
         self.min_notional_buffer = min_notional_buffer
         self.maker_fee_bps = maker_fee_bps
         self.taker_fee_bps = taker_fee_bps
-        self.enforce_bands = enforce_bands
         self.inventory = 0.0
 
     def validate(
@@ -69,8 +67,6 @@ class RiskManager:
         exposure = self.inventory if side is OrderSide.BUY else -self.inventory
         if exposure + open_quantity + qty > self.max_inventory + 1e-12:
             raise ValueError("Inventory cap breached")
-
-        # price band checks to be implemented when enforce_bands is True
 
         return px, qty
 

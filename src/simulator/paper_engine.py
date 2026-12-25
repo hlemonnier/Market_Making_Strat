@@ -71,7 +71,6 @@ class PaperEngine:
             min_notional_buffer=float(risk_cfg.get("min_notional_buffer", 1.0)),
             maker_fee_bps=self.rules.maker_fee_bps,
             taker_fee_bps=self.rules.taker_fee_bps,
-            enforce_bands=bool(risk_cfg.get("enforce_bands", False)),
         )
         self.book = OrderBook(symbol=self.symbol)
         if self.rules.queue_model.lower() == "trades":

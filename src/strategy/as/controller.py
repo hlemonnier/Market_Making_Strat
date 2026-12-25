@@ -104,10 +104,6 @@ class AvellanedaStoikovV1:
             max_shift_ticks=int(quote_cfg.get("max_shift_ticks", 50)),
         )
         self.ttl_ms = float(quote_cfg.get("ttl_ms", 2000))
-        configured_tif = str(quote_cfg.get("maker_tif", "DAY")).upper()
-        if configured_tif != "DAY":
-            LOGGER.warning("Overriding maker TIF %s -> DAY for passive quoting.", configured_tif)
-        self.maker_tif = "DAY"
         self.size_base = float(quote_cfg.get("size_base", 0.01))
         self.size_floor = float(quote_cfg.get("size_floor", 0.002))
         self.size_decay = str(quote_cfg.get("size_decay", "linear")).lower()
@@ -172,7 +168,6 @@ class AvellanedaStoikovV1:
             bus=self.bus,
             order_manager=self.order_manager,
             ttl_ms=self.ttl_ms,
-            maker_tif=self.maker_tif,
             tick_size=self.tick_size,
             exposures=self.exposures,
             inventory_manager=self.inventory_mgr,
@@ -185,7 +180,6 @@ class AvellanedaStoikovV1:
 
         params_cfg = self.settings.strategy.get("avellaneda_stoikov", {})
         self.gamma = float(params_cfg.get("gamma", 0.1))
-        self.kappa = float(params_cfg.get("kappa", 1.5))
         # tau is the risk horizon; reuse window_seconds if available
         self.tau = float(params_cfg.get("window_seconds", 120))
         autocal_cfg = config.get("autocal", {})

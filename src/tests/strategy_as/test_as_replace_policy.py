@@ -59,7 +59,6 @@ def _router() -> Any:
         bus=DummyBus(),
         order_manager=OrderManager(venue="binance_spot", symbol="BTCUSDC", allowed_tifs={"DAY"}),
         ttl_ms=1000,
-        maker_tif="DAY",
         tick_size=0.01,
         exposures=DummyExposures(),
         inventory_manager=DummyInventory(),

@@ -56,7 +56,6 @@ class QuoteRouter:
         bus: EventBus,
         order_manager: OrderManager,
         ttl_ms: float,
-        maker_tif: str,
         tick_size: float,
         exposures,
         inventory_manager,
@@ -70,7 +69,6 @@ class QuoteRouter:
         self.bus = bus
         self.order_manager = order_manager
         self.ttl_ms = ttl_ms
-        self.maker_tif = maker_tif
         self.tick_size = tick_size
         self._active: Dict[OrderSide, ActiveQuote] = {}
         # Orders asked to leave, with the time of the request, until the venue answers.
@@ -219,7 +217,6 @@ class QuoteRouter:
             price=candidate.price,
             # A quote that would cross on arrival is refused instead of paying taker fees.
             order_type=OrderType.POST_ONLY,
-            tif=self.maker_tif,
             client_id=client_id,
             run_id=self._run_id,
         )

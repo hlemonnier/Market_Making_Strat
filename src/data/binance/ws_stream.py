@@ -87,8 +87,7 @@ class BinanceWebSocketStream:
         if not ws_verify_ssl:
             self._ssl_context.check_hostname = False
             self._ssl_context.verify_mode = ssl.CERT_NONE
-        symbol_map = venue_cfg.get("symbol_map", {})
-        self._ws_symbols = [symbol_map.get(symbol, symbol.lower()) for symbol in self.symbols]
+        self._ws_symbols = [symbol.lower() for symbol in self.symbols]
         self._streams = self._build_streams()
 
         rest_cfg = venue_cfg.get("rest", {"enabled": True})

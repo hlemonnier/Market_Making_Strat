@@ -71,7 +71,6 @@ def _session() -> tuple[Any, Venue, Any, MemoryRepository]:
         bus=venue,
         order_manager=OrderManager(venue=VENUE, symbol=SYMBOL, allowed_tifs={"DAY"}),
         ttl_ms=1_800,
-        maker_tif="DAY",
         tick_size=0.01,
         exposures=ExposureLogger(repo=repo, symbol=SYMBOL, tick_size=0.01),
         inventory_manager=inventory,

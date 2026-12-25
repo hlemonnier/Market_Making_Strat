@@ -1,13 +1,3 @@
 avellaneda_stoikov:
   window_seconds: 120
-  inventory_target: 0.0
-  base_spread_ticks: 5
   gamma: 0.1
-  kappa: 1.5
-  volatility_model: ewma
-  skew:
-    inventory_slope: 0.5
-    max_skew_ticks: 10
-  sizing:
-    notional_per_quote: 50
-    max_position: 0.5
