@@ -95,4 +95,5 @@ These two days are now used. A later change needs other days for its test.
 ## What this leaves open
 The loss is the 1.2 bps that a fill costs within one second. Settings do not remove it. What could: a maker
 rebate, a shorter latency than 12 ms, or a model that sees the jumps coming. None was tested here.
+`fill_edge_2026-12.md` tests the three.
 The result is for early-2024 futures data and an L1 fill model, not for Spot.

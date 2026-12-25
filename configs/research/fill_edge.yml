@@ -1,0 +1,37 @@
+# Quoters replayed by scripts/fill_edge_study.py. Fields are those of research.fill_edge.study.Setting.
+# start_bps: predicted value of a fill, in bps, from which a side quotes. null quotes all the time.
+# queue_share: displayed size ahead of a new order. 1 is the back of the queue, 0 the front.
+# trained_at: queue share of the fills the model learned from.
+# Every threshold was chosen on 2024-02-12 to 02-25, for a maker fee of 0 unless noted.
+
+BTCUSDC:
+  - {start_bps: null, queue_share: 1.0}
+  - {start_bps: null, queue_share: 0.0}
+  - {start_bps: 0.3, queue_share: 1.0, reduce_bps: 0.1}  # main test 1
+  - {start_bps: 0.0, queue_share: 1.0, reduce_bps: 0.1}  # chosen for a rebate of 0.5 bps
+  - {start_bps: 0.3, queue_share: 0.25}
+  - {start_bps: 0.2, queue_share: 0.05, reduce_bps: 0.1, trained_at: 0.0}
+  - {start_bps: 0.1, queue_share: 0.0, reduce_bps: 0.1, trained_at: 0.0}  # main test 3
+
+BTCUSDT:
+  - {start_bps: null, queue_share: 1.0}
+  - {start_bps: null, queue_share: 0.0}
+  - {start_bps: 0.4, queue_share: 1.0}  # main test 2, chosen for a rebate of 0.5 bps
+  - {start_bps: 0.3, queue_share: 0.05, trained_at: 0.0}
+  - {start_bps: 0.2, queue_share: 0.0, trained_at: 0.0}  # main test 4
+
+ETHUSDC:
+  - {start_bps: null, queue_share: 1.0}
+  - {start_bps: null, queue_share: 0.0}
+  - {start_bps: 0.3, queue_share: 1.0, reduce_bps: 0.1}
+  - {start_bps: 0.3, queue_share: 0.25}
+  - {start_bps: 0.2, queue_share: 0.05, reduce_bps: 0.1, trained_at: 0.0}
+  - {start_bps: 0.1, queue_share: 0.0, reduce_bps: 0.1, trained_at: 0.0}
+
+SOLUSDC:
+  - {start_bps: null, queue_share: 1.0}
+  - {start_bps: null, queue_share: 0.0}
+  - {start_bps: 0.3, queue_share: 1.0, reduce_bps: 0.1}
+  - {start_bps: 0.3, queue_share: 0.25}
+  - {start_bps: 0.2, queue_share: 0.05, reduce_bps: 0.1, trained_at: 0.0}
+  - {start_bps: 0.1, queue_share: 0.0, reduce_bps: 0.1, trained_at: 0.0}
