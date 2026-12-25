@@ -37,6 +37,7 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 - `--set` and `--paper` change one value of the strategy or of the paper engine, for example `--set fees.min_total_bps=2`. `--base-url` selects a mirror of the archive.
 - **The strategy is not profitable on this data.** On 48 held-out hours the default settings lost 93 USD, 95% interval [-180, -2]. See `docs/research/archive_backtest_2026-12.md`.
 - **A model that predicts the value of a fill does not change that for BTC and ETH.** Quoting only when it expects a gain shows no profit from the back of the queue, even with a maker fee of 0. `python -m scripts.fill_edge_study` replays the test (`pip install -e .[research]`), and `docs/research/fill_edge_2026-12.md` has the results by fee and place in the queue.
+- **SOLUSDC is the open question.** Its quotes are being recorded live until 25 January 2027. `docs/research/solusdc_live_test.md` fixes the rule of the test before the data exists.
 
 ## Repository Layout
 See `configs/` and `src/` sub-packages for module-level documentation. Each package is kept small and testable, and the tests under `src/tests/` illustrate expected behaviour.

@@ -18,6 +18,7 @@ from research.fill_edge.features import TRADE_SCALE, Block, Features, is_publish
 from research.fill_edge.model import Ridge
 from research.fill_edge.simulator import (
     HORIZONS_MS,
+    OFF,
     QUOTE,
     TRADES_ONLY,
     Quoter,
@@ -38,6 +39,7 @@ TARGET_MS = 5_000
 TARGET_CLIP_BPS = 25.0
 FILLS_PER_DAY = 100_000
 WARMUP_MS = 1_000
+WARMUP_AFTER_HOLE_MS = 60_000
 
 
 def days_between(first: date, last: date) -> list[date]:
@@ -91,6 +93,19 @@ def signal_times(step_ms: int) -> np.ndarray:
     return np.arange(step_ms, DAY_MS, step_ms, dtype=np.int64)
 
 
+def has_quotes(day: MarketDay, when: np.ndarray) -> np.ndarray:
+    """False in a hole of the recording and just after it."""
+
+    clear = np.ones(len(when), dtype=bool)
+    for start, end in day.holes:
+        clear &= (when < start) | (when >= end + WARMUP_AFTER_HOLE_MS)
+    return clear
+
+
+def always_open(day: MarketDay, step_ms: int) -> np.ndarray:
+    return np.where(has_quotes(day, signal_times(step_ms)), QUOTE, OFF).astype(np.int8)
+
+
 def load_pair(
     market: str, day: date, directory: Path, base_url: str
 ) -> tuple[MarketDay, MarketDay]:
@@ -110,7 +125,7 @@ def training_fills(
 
     own, sister = load_pair(market, day, directory, base_url)
     features = Features(own, sister, TRADE_SCALE[market], TRADE_SCALE[SISTER[market]])
-    always = np.full(len(signal_times(setting.step_ms)), QUOTE, np.int8)
+    always = always_open(own, setting.step_ms)
     quoter = Setting(
         start_bps=None,
         queue_share=setting.trained_at,
@@ -142,17 +157,23 @@ def training_fills(
 
 
 def train(
-    market: str, setting: Setting, directory: Path, *, base_url: str = ARCHIVE_URL, workers: int = 1
+    market: str,
+    setting: Setting,
+    directory: Path,
+    *,
+    days: Iterable[date] = TRAIN,
+    base_url: str = ARCHIVE_URL,
+    workers: int = 1,
 ) -> Ridge:
-    jobs = [(market, day, setting, directory, base_url) for day in TRAIN]
+    jobs = [(market, day, setting, directory, base_url) for day in days]
     with _pool(workers) as pool:
-        days = list(pool.map(training_fills, *zip(*jobs)))
-    names = days[0]["names"]
+        fills = list(pool.map(training_fills, *zip(*jobs)))
+    names = fills[0]["names"]
     columns = np.array([is_published(str(n)) for n in names]) if setting.published else None
     return Ridge.fit(
-        np.concatenate([d["features"] for d in days]),
-        np.concatenate([d["value"] for d in days]),
-        np.concatenate([d["size"] for d in days]),
+        np.concatenate([f["features"] for f in fills]),
+        np.concatenate([f["value"] for f in fills]),
+        np.concatenate([f["size"] for f in fills]),
         columns=columns,
     )
 
@@ -172,6 +193,7 @@ def fill_values(
         chunk = slice(start, start + hour)
         block: Block = features.at(times[chunk])
         ready = times[chunk] >= features.start_ms + WARMUP_MS
+        ready &= has_quotes(features.own.day, times[chunk])
         for key, model in models.items():
             for side, predicted in enumerate(model.predict_both_sides(block)):
                 values[key][side][chunk] = np.where(ready, predicted, -99.0)
@@ -197,7 +219,7 @@ def replay_day(
         values = fill_values(features, needed, step_ms)
         for setting in group:
             if setting.start_bps is None:
-                always = np.full(len(signal_times(step_ms)), QUOTE, np.int8)
+                always = always_open(own, step_ms)
                 gates = always, always
             else:
                 start = setting.start_bps
