@@ -20,18 +20,13 @@ _EPS = 1e-12
 @dataclass(slots=True)
 class HazardFillEvent:
     order_id: str
-    order: Order
     price: float
     quantity: float
-    ts_event: datetime
 
 
 @dataclass(slots=True)
 class HazardCancelEvent:
     order_id: str
-    order: Order
-    reason: str
-    ts_event: datetime
 
 
 @dataclass(slots=True)
@@ -74,13 +69,11 @@ class HazardQueueModel:
     def __init__(
         self,
         *,
-        symbol: str,
         tick_size: float,
         lot_size: float,
         dt_seconds: float,
         config: Mapping[str, Any],
     ) -> None:
-        self.symbol = symbol
         self.tick_size = max(tick_size, _EPS)
         self.lot_size = max(lot_size, _EPS)
         self.dt_seconds = max(dt_seconds, _EPS)
@@ -170,30 +163,24 @@ class HazardQueueModel:
         )
         self._states[order.order_id] = state
 
-    def remove(
-        self, order_id: str, *, ts: datetime | None = None, outcome: str | None = None
-    ) -> None:
+    def remove(self, order_id: str, *, ts: datetime, outcome: str) -> None:
         state = self._states.pop(order_id, None)
         if state is None:
             return
-        ts_event = ts or datetime.now(tz=timezone.utc)
         if outcome == "filled":
-            self._record_fill_event(state, ts_event)
+            self._record_fill_event(state, ts)
         elif outcome == "cancelled":
-            self._record_cancel_event(state, ts_event)
+            self._record_fill_probability(state, filled=False)
 
     def resync(self, *, book: OrderBook) -> None:
         for state in self._states.values():
             depth = self._depth_at_price(book, state.order.side, state.order.price)
             state.queue_ahead = max(depth, 0.0)
 
-    def handle_external_fill(
-        self, order_id: str, quantity: float, *, ts: datetime | None = None
-    ) -> None:
+    def handle_external_fill(self, order_id: str, quantity: float, *, ts: datetime) -> None:
         state = self._states.get(order_id)
         if state is None:
             return
-        ts = ts or datetime.now(tz=timezone.utc)
         state.qty_remaining = max(state.qty_remaining - quantity, 0.0)
         if not state.outcome_recorded:
             self._record_fill_event(state, ts)
@@ -230,12 +217,7 @@ class HazardQueueModel:
         for order_id, state in list(self._states.items()):
             order = state.order
             if state.expiry is not None and ts >= state.expiry:
-                self._record_cancel_event(state, ts, reason="ttl_expired")
-                actions.append(
-                    HazardCancelEvent(
-                        order_id=order_id, order=order, reason="ttl_expired", ts_event=ts
-                    )
-                )
+                actions.append(HazardCancelEvent(order_id=order_id))
                 self.remove(order_id, ts=ts, outcome="cancelled")
                 continue
             depth_lvl = self._depth_at_price(book, order.side, order.price)
@@ -262,13 +244,8 @@ class HazardQueueModel:
             if actual <= _EPS:
                 continue
             state.qty_remaining = max(state.qty_remaining - actual, 0.0)
-            price = order.price or self._mid_price(book) or 0.0
             self._record_fill_event(state, ts)
-            actions.append(
-                HazardFillEvent(
-                    order_id=order_id, order=order, price=price, quantity=actual, ts_event=ts
-                )
-            )
+            actions.append(HazardFillEvent(order_id=order_id, price=order.price, quantity=actual))
             if state.qty_remaining <= _EPS:
                 self.remove(order_id, ts=ts, outcome="filled")
         return actions
@@ -317,12 +294,6 @@ class HazardQueueModel:
             self._ttf_errors_ms.append(abs(state.predicted_ttf_ms - actual_ms))
             state.ttf_recorded = True
         self._record_fill_probability(state, filled=True)
-
-    def _record_cancel_event(
-        self, state: _HazardState, ts: datetime, *, reason: str | None = None
-    ) -> None:
-        _ = reason  # reserved for future detailed metrics
-        self._record_fill_probability(state, filled=False)
 
     def _record_fill_probability(self, state: _HazardState, *, filled: bool) -> None:
         if state.outcome_recorded:

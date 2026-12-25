@@ -108,9 +108,7 @@ def _scan_consume(
 
 def test_lookups_match_a_scan_after_any_change() -> None:
     rng = random.Random(3)
-    queue = HazardQueueModel(
-        symbol=SYMBOL, tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={}
-    )
+    queue = HazardQueueModel(tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={})
     book = OrderBook(symbol=SYMBOL, last_update_id=1)
     for _ in range(4_000):
         rng.choice(CHANGES)(book, rng)
@@ -144,9 +142,7 @@ def test_lookups_match_a_scan_after_any_change() -> None:
 def test_depth_at_price_keeps_its_relative_tolerance(side: OrderSide) -> None:
     """The tolerance is 1e-3 at a price of 100,000, a tenth of a tick."""
 
-    queue = HazardQueueModel(
-        symbol=SYMBOL, tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={}
-    )
+    queue = HazardQueueModel(tick_size=0.01, lot_size=0.0001, dt_seconds=0.05, config={})
     levels = {100_000.01: 1.0, 100_000.0009: 2.0, 99_999.9995: 3.0, 99_999.99: 4.0}
     book = OrderBook(symbol=SYMBOL, bids=PriceLevels(levels), asks=PriceLevels(levels))
     # Two levels are close enough. The one that entered the book first wins, as in a scan.

@@ -52,7 +52,6 @@ async def test_training_and_engine_features_match() -> None:
     dataset = await _builder(repo, settings).build(SYMBOL, start=T0, end=T0 + timedelta(seconds=20))
 
     model = HazardQueueModel(
-        symbol=SYMBOL,
         tick_size=0.01,
         lot_size=0.0001,
         dt_seconds=DT_MS / 1000,

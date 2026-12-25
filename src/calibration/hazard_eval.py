@@ -232,7 +232,7 @@ def _configured_rates(hazard_config: Mapping[str, Any], tick_size: float) -> Rat
     """Rates that the engine uses when no fit is stored."""
 
     model = HazardQueueModel(
-        symbol="", tick_size=tick_size, lot_size=EPS, dt_seconds=1.0, config=hazard_config
+        tick_size=tick_size, lot_size=EPS, dt_seconds=1.0, config=hazard_config
     )
 
     def rates(sample: HazardSample) -> dict[str, float]:

@@ -6,7 +6,6 @@ from simulator.rules import PaperRules
 def test_rates_follow_the_features_within_their_bounds():
     settings = Settings.load("binance_spot", symbol="BTCUSDC")
     queue = HazardQueueModel(
-        symbol="BTCUSDC",
         tick_size=0.01,
         lot_size=0.0001,
         dt_seconds=0.05,
