@@ -340,10 +340,12 @@ class MemoryRepository:
         return max(rows, key=lambda row: row["ts"]) if rows else None
 
     async def register_run(self, *, run_uuid: UUID, **values: Any) -> int:
+        assert run_uuid not in self.runs, "run_uuid is unique in the database"
         self.runs[run_uuid] = dict(values)
         return len(self.runs)
 
     async def complete_run(self, run_uuid: UUID, **values: Any) -> None:
+        assert "ended_at" not in self.runs[run_uuid], "a run ends once"
         self.runs[run_uuid].update(values)
 
     async def get_run(self, run_uuid: Any) -> Row | None:
