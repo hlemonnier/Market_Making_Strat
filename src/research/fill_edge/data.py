@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,11 @@ TICK = {
     "SOLUSDC": 0.001,
     "SOLUSDT": 0.001,
 }
+SOL_TICK_CHANGE = date(2024, 10, 14)  # at 06:30 UTC, from 0.001 to 0.01
+
+
+def tick_size(symbol: str, day: date) -> float:
+    return 0.01 if symbol.startswith("SOL") and day > SOL_TICK_CHANGE else TICK[symbol]
 
 
 @dataclass(slots=True)
@@ -38,6 +43,8 @@ class MarketDay:
     size: np.ndarray
     side: np.ndarray
     tick: float
+    # Times without quotes, as rows of (start, end). Nothing is quoted then.
+    holes: np.ndarray = field(default_factory=lambda: np.empty((0, 2), np.int64))
 
     def mid(self, when: np.ndarray, *, before: bool = False) -> np.ndarray:
         """Mid price in ticks at each time, or just before it."""
@@ -60,20 +67,31 @@ def load_day(
     if not path.exists():
         for kind in ("bookTicker", "trades"):
             download(kind, symbol, day, directory, base_url=base_url)
-        quotes = _quotes(archive_path(directory, "bookTicker", symbol, day), day, symbol, thin)
-        trades = _trades(archive_path(directory, "trades", symbol, day), day, symbol)
-        columns = {
-            name: values.astype(np.int32) if values.dtype.kind == "i" else values
-            for name, values in {**quotes, **trades}.items()
-        }
-        partial = path.with_suffix(".tmp.npz")
-        save: Any = np.savez  # its stub reads keyword arrays as ``allow_pickle``
-        save(partial, **columns)
-        partial.replace(path)
+        tick = tick_size(symbol, day)
+        quotes = _scan(archive_path(directory, "bookTicker", symbol, day))
+        columns = quote_columns(quotes, day, tick, thin=thin)
+        del quotes  # several GB
+        trades = _scan(archive_path(directory, "trades", symbol, day))
+        save_day(path, {**columns, **trade_columns(trades, day, tick)})
         for kind in ("bookTicker", "trades"):
             archive_path(directory, kind, symbol, day).unlink()
     with np.load(path) as arrays:
-        return MarketDay(**{name: arrays[name] for name in arrays.files}, tick=TICK[symbol])
+        return MarketDay(
+            **{name: arrays[name] for name in arrays.files}, tick=tick_size(symbol, day)
+        )
+
+
+def save_day(path: Path, columns: dict[str, np.ndarray]) -> None:
+    """Write the compact copy that ``load_day`` reads."""
+
+    compact = {
+        name: values.astype(np.int32) if values.dtype.kind == "i" else values
+        for name, values in columns.items()
+    }
+    partial = path.with_suffix(".tmp.npz")
+    save: Any = np.savez  # its stub reads keyword arrays as ``allow_pickle``
+    save(partial, **compact)
+    partial.replace(path)
 
 
 def _scan(path: Path) -> pl.DataFrame:
@@ -88,14 +106,16 @@ def _clock(times: pl.Series, day: date) -> np.ndarray:
     return np.maximum.accumulate(times.to_numpy()).astype(np.int64) - midnight
 
 
-def _ticks(prices: pl.Series, symbol: str) -> np.ndarray:
-    return np.round(prices.cast(pl.Float64).to_numpy() / TICK[symbol]).astype(np.int64)
+def _ticks(prices: pl.Series, tick: float) -> np.ndarray:
+    return np.round(prices.cast(pl.Float64).to_numpy() / tick).astype(np.int64)
 
 
-def _quotes(path: Path, day: date, symbol: str, thin: bool) -> dict[str, np.ndarray]:
-    frame = _scan(path).sort("update_id")
+def quote_columns(
+    frame: pl.DataFrame, day: date, tick: float, *, thin: bool
+) -> dict[str, np.ndarray]:
+    frame = frame.sort("update_id")
     ms = _clock(frame["transaction_time"], day)
-    bid, ask = (_ticks(frame[f"best_{side}_price"], symbol) for side in ("bid", "ask"))
+    bid, ask = (_ticks(frame[f"best_{side}_price"], tick) for side in ("bid", "ask"))
     bid_size, ask_size = (
         np.round(frame[f"best_{side}_qty"].cast(pl.Float64).to_numpy(), 3)
         for side in ("bid", "ask")
@@ -119,12 +139,12 @@ def _quotes(path: Path, day: date, symbol: str, thin: bool) -> dict[str, np.ndar
     }
 
 
-def _trades(path: Path, day: date, symbol: str) -> dict[str, np.ndarray]:
+def trade_columns(frame: pl.DataFrame, day: date, tick: float) -> dict[str, np.ndarray]:
     """Individual trades. ``aggTrades`` cannot replace them: an aggregate groups up to 100 ms of
     fills and carries the time of the first, so it shows volume before it traded."""
 
-    frame = _scan(path).sort("id")
-    ms, price = _clock(frame["time"], day), _ticks(frame["price"], symbol)
+    frame = frame.sort("id")
+    ms, price = _clock(frame["time"], day), _ticks(frame["price"], tick)
     side = np.where(frame["is_buyer_maker"].to_numpy(), -1, 1)
     size = frame["qty"].cast(pl.Float64).to_numpy()
     keep = (ms >= 0) & (ms < DAY_MS)
