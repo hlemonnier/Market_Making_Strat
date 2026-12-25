@@ -11,6 +11,7 @@ Failure modes covered:
 - queue-model fills found on a BBO event are dropped
 - crossed fills leave the queue model with a stale remainder, so orders overfill
 - a cancel that loses the race against a fill is remembered for the whole session
+- a database that cannot be reached stops an engine that has configured coefficients
 """
 
 import asyncio
@@ -54,6 +55,15 @@ async def test_unfilled_fok_leaves_the_book_intact() -> None:
         market = make_order("mkt", OrderSide.BUY, 2.0, type=OrderType.MARKET)
         await session.send(market)
         assert [(f.price, f.quantity) for f in session.fills] == [(100.1, 1.0), (100.2, 1.0)]
+        assert market.status is OrderStatus.FILLED
+
+
+@pytest.mark.asyncio
+async def test_unfilled_part_of_an_ioc_is_cancelled() -> None:
+    async with engine_session(L2Engine, risk={"max_inventory": 100.0}) as session:
+        order = await session.send(make_order("ioc", OrderSide.BUY, 3.0, 100.2, tif="IOC"))
+        assert session.filled() == 2.0
+        assert order.status is OrderStatus.CANCELLED
 
 
 @pytest.mark.asyncio
@@ -136,6 +146,23 @@ async def test_last_trade_stop_follows_trades_not_the_mid() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stops_trigger_on_both_sides() -> None:
+    async with engine_session(L2Engine, queue_model="hazard") as session:
+        market = make_order("m", OrderSide.BUY, 1.0, type=OrderType.MARKET, stop_price=100.25)
+        limit = make_order("l", OrderSide.SELL, 1.0, 99.9, stop_price=99.95)
+        await session.send(market)
+        await session.send(limit)
+        assert session.filled() == 0
+        await session.market(depth(11, 11, asks=[(100.1, 0.0), (100.2, 0.0), (100.3, 0.5)]))
+        assert [(f.order_id, f.price, f.quantity, f.liquidity) for f in session.fills] == [
+            ("m", 100.3, 0.5, "taker"),
+            ("l", 99.9, 1.0, "taker"),
+        ]
+        assert (market.status, limit.status) == (OrderStatus.CANCELLED, OrderStatus.FILLED)
+        assert not session.engine._stop_orders
+
+
+@pytest.mark.asyncio
 async def test_displayed_quantity_fills_resting_orders_once() -> None:
     async with engine_session(L2Engine) as session:
         await session.send(make_order("a", OrderSide.BUY, 1.0, 100.0))
@@ -151,12 +178,13 @@ async def test_displayed_quantity_fills_resting_orders_once() -> None:
 async def test_queue_fills_found_on_a_bbo_event_are_reported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(HazardQueueModel, "_sample_poisson", lambda self, lam, rng: 1e9)
+    # One draw removes a thousandth of the level, so this is just enough to empty it.
+    monkeypatch.setattr(HazardQueueModel, "_sample_poisson", lambda self, lam, rng: 1e3)
     async with engine_session(L2Engine, queue_model="hazard") as session:
-        await session.market(depth(11, 11, bids=[(99.9, 4.0)]))
         order = await session.send(make_order("queued", OrderSide.BUY, 1.0, 99.9))
         await session.market(bbo(99.9, 100.1, ts=T0 + timedelta(milliseconds=50)))
         assert session.filled("queued") == pytest.approx(1.0)
+        assert {fill.liquidity for fill in session.fills} == {"maker"}
         assert order.status is OrderStatus.FILLED
 
 
@@ -185,3 +213,14 @@ async def test_cancel_that_loses_the_race_is_forgotten() -> None:
         await cancel
         assert order.status is OrderStatus.FILLED
         assert not session.engine._pending_cancels
+
+
+@pytest.mark.asyncio
+async def test_the_engine_trades_when_no_stored_fit_can_be_read(monkeypatch) -> None:
+    async def refused(self: object, symbol: str) -> None:
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr("data.storage.repo_hazard.HazardPersistence.latest_fit", refused)
+    async with engine_session(L2Engine, queue_model="hazard") as session:
+        await session.send(make_order("mkt", OrderSide.BUY, 1.0, type=OrderType.MARKET))
+        assert session.filled() == 1.0

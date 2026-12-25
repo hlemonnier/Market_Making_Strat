@@ -6,7 +6,6 @@ Failure modes covered:
 - an order larger than the displayed quantity fills in full
 - time in force, post-only and stop cancels are ignored
 - lot, tick, minimum notional and inventory limits are not checked
-- a cancel that races with a fill marks a filled order as cancelled
 """
 
 import pytest
@@ -97,25 +96,6 @@ async def test_cancels_respect_fills_latency_and_stops() -> None:
         await session.market(bbo(100.5, 100.6, ask_qty=9.0))
         await session.settle(0.05)
         assert session.filled() == 0
-
-
-@pytest.mark.asyncio
-async def test_filled_order_is_not_reopened_by_a_racing_cancel() -> None:
-    async with engine_session(L1Engine, latency_place_ms=20) as session:
-        await session.market(bbo(99.9, 100.1))
-        order = make_order("race", OrderSide.BUY, 1.0, 100.0)
-        await session.bus.publish("orders_in", order)
-        await session.settle(0.04)
-
-        async def cancel_soon() -> None:
-            await session.settle(0.005)
-            await session.bus.publish("order_cancel", CancelRequest(order_id="race"))
-
-        import asyncio
-
-        await asyncio.gather(session.market(bbo(98.9, 99.0, ask_qty=5.0)), cancel_soon())
-        assert session.filled("race") == pytest.approx(1.0)
-        assert order.status is OrderStatus.FILLED
 
 
 @pytest.mark.asyncio

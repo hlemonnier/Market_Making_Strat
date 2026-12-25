@@ -48,6 +48,17 @@ def test_limit_prices_round_away_from_the_market(side, price, expected) -> None:
     assert rounded == expected
 
 
+def test_a_market_order_needs_the_minimum_notional_at_its_reference_price() -> None:
+    with pytest.raises(ValueError, match="below venue minimum"):
+        _risk().validate(
+            side=OrderSide.SELL,
+            order_type=OrderType.MARKET,
+            price=None,
+            quantity=0.02,
+            reference_price=100.0,
+        )
+
+
 def test_quantize_absorbs_float_noise_only() -> None:
     assert quantize(0.7 + 0.1, 0.1) == 0.8
     assert quantize(0.0012 - 1e-6, 0.0001) == 0.0011

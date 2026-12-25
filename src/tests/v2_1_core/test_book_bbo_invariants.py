@@ -47,8 +47,21 @@ def test_insert_update_delete_levels_preserve_bbo():
             "asks": [(100.1, 0.0)],
         }
     )
-    best_bid, best_ask = book.best_bid(), book.best_ask()
-    assert best_bid is not None and best_ask is not None
-    assert best_bid[0] < best_ask[0]
-    for price, qty in {**book.bids, **book.asks}.items():
-        assert qty >= 0, f"negative quantity at {price}"
+    assert book.bids == {100.0: 0.5, 99.9: 2.0, 99.8: 3.0}
+    assert book.asks == {100.2: 2.5, 100.3: 3.5, 100.4: 2.0}
+
+
+def test_a_new_snapshot_replaces_both_sides():
+    book = OrderBook(symbol="BTCUSDC")
+    book.apply_snapshot(bids=[(99.8, 1.0)], asks=[(100.1, 1.2)], last_update_id=100)
+    book.apply_snapshot(bids=[(100.05, 1.4)], asks=[(100.25, 1.0)], last_update_id=231)
+    book.buffer_depth_update(
+        {
+            "first_update_id": 232,
+            "final_update_id": 233,
+            "bids": [(100.15, 0.6)],
+            "asks": [(100.28, 1.1)],
+        }
+    )
+    assert book.bids == {100.05: 1.4, 100.15: 0.6}
+    assert book.asks == {100.25: 1.0, 100.28: 1.1}
