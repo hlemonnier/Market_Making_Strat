@@ -50,4 +50,4 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 - Coverage gate: `make test-ci` leaves out tests marked `slow` and requires 80% on `strategy/` and `simulator/`. `make test-slow` runs the others. CI runs both, `make lint` and `make test-db`.
 
 ## Not implemented
-These raise an error instead of pretending to work: historical backfill (`make backfill`), gamma auto-tuning, Poisson intensity calibration and the spread PI controller. `make autocal` is the working calibration.
+Historical backfill (`make backfill`) raises an error instead of pretending to work. `make autocal` is the working calibration.

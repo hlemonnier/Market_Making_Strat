@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from datetime import timedelta
@@ -216,18 +215,4 @@ def _fit_glm(
     return np.concatenate([[beta[0] - coefficients @ centre], coefficients])
 
 
-def serialize_fit(result: HazardFitResult) -> str:
-    return json.dumps(result.to_dict(), sort_keys=True)
-
-
-def deserialize_fit(payload: str) -> HazardFitResult:
-    data = json.loads(payload)
-    return HazardFitResult.from_dict(data)
-
-
-__all__ = [
-    "HazardFitResult",
-    "HazardFitter",
-    "deserialize_fit",
-    "serialize_fit",
-]
+__all__ = ["HazardFitResult", "HazardFitter"]

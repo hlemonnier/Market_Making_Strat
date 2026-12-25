@@ -16,35 +16,15 @@ from data.storage.repo import MarketDataRepository
 
 
 def _now_utc() -> datetime:
-    """Return the current UTC timestamp with tzinfo."""
-
     return datetime.now(tz=timezone.utc)
 
 
-def _json_default(value: Any) -> Any:
-    """Best-effort serializer for hashing config payloads."""
-
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc).isoformat()
-    if isinstance(value, Path):
-        return str(value)
-    if hasattr(value, "model_dump"):
-        return value.model_dump()  # type: ignore[no-any-return]
-    if isinstance(value, Mapping):
-        return dict(value)
-    raise TypeError(f"Unsupported value for JSON hashing: {value!r}")
-
-
 def _hash_payload(payload: Mapping[str, Any]) -> str:
-    """Stable SHA-256 hash of a mapping."""
-
-    encoded = json.dumps(payload, sort_keys=True, default=_json_default).encode("utf-8")
+    encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _resolve_git_revision(root: Path) -> str | None:
-    """Return the current git HEAD SHA if available."""
-
     try:
         result = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -108,8 +88,6 @@ class RunManager:
         self._runtime_stats.update(values)
 
     async def register(self) -> None:
-        """Persist run metadata to storage at start."""
-
         if self._registered:
             return
         if self.repo is None:
@@ -130,8 +108,6 @@ class RunManager:
         self._registered = True
 
     async def complete(self, *, notes: str | None = None) -> None:
-        """Mark the run as completed and persist end timestamp."""
-
         if not self._registered:
             await self.register()
         if self.ended_at is None:
@@ -140,11 +116,6 @@ class RunManager:
             return
         final_notes = notes or self.notes
         await self.repo.complete_run(self.run_uuid, ended_at=self.ended_at, notes=final_notes)
-
-    @property
-    def duration_seconds(self) -> float:
-        end = self.ended_at or _now_utc()
-        return max((end - self.started_at).total_seconds(), 0.0)
 
 
 __all__ = ["RunManager"]

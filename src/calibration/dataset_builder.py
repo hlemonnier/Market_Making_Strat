@@ -24,7 +24,6 @@ class HazardSample:
     ts: datetime
     side: OrderSide
     delta_ticks: int
-    size_label: str
     size_ratio: float
     order_size: float
     queue_ahead: float
@@ -36,10 +35,8 @@ class HazardSample:
     sigma: float
     tod_sin: float
     tod_cos: float
-    ttl_left: float
     delta_qty_total: float
     delta_qty_aggr: float
-    delta_qty_cancel: float
     fill_ratios: dict[float, float]
     ttf: float
     window_s: float
@@ -53,7 +50,6 @@ class HazardDataset:
     dt_ms: int
     horizons: tuple[float, ...]
     deltas: tuple[int, ...]
-    size_labels: tuple[str, ...]
 
     def __len__(self) -> int:  # pragma: no cover - convenience
         return len(self.samples)
@@ -99,9 +95,7 @@ class _Segment:
 class _BookState:
     ts: datetime
     best_bid_idx: int | None
-    best_bid_qty: float
     best_ask_idx: int | None
-    best_ask_qty: float
     spread_ticks: float
     ofi: float
     imbalance: float
@@ -122,21 +116,18 @@ class HazardDatasetBuilder:
         deltas: Sequence[int],
         size_profiles: Mapping[str, float],
         horizons: Sequence[float] = (1.0, 5.0),
-        ttl_seconds: float = 2.0,
     ) -> None:
         if not deltas:
             raise ValueError("At least one delta must be provided")
         if not size_profiles:
             raise ValueError("Size profiles cannot be empty")
 
-        self.settings = settings
         self.repo = repo
         self.dt_ms = int(dt_ms)
         self._dt = self.dt_ms / 1000.0
         self.deltas = tuple(sorted(set(int(d) for d in deltas)))
         self.size_profiles = {label: float(value) for label, value in size_profiles.items()}
         self.horizons = tuple(float(h) for h in horizons)
-        self.ttl_seconds = float(ttl_seconds)
 
         symbol_meta = settings.symbol_meta or {}
         self.tick_size = float(symbol_meta.get("tick_size", 0.01))
@@ -194,7 +185,6 @@ class HazardDatasetBuilder:
             dt_ms=self.dt_ms,
             horizons=self.horizons,
             deltas=self.deltas,
-            size_labels=tuple(self.size_profiles.keys()),
         )
 
     async def _generate_segments(
@@ -294,9 +284,7 @@ class HazardDatasetBuilder:
             state = _BookState(
                 ts=current_ts,
                 best_bid_idx=best_bid_idx,
-                best_bid_qty=best_bid_qty,
                 best_ask_idx=best_ask_idx,
-                best_ask_qty=best_ask_qty,
                 spread_ticks=spread_ticks,
                 ofi=ofi,
                 imbalance=imbalance,
@@ -348,9 +336,8 @@ class HazardDatasetBuilder:
                         next_state.trades_bid if side is OrderSide.BUY else next_state.trades_ask
                     )
                     trade_qty = min(trade_map.get(level_idx, 0.0), delta_qty)
-                    cancel_qty = max(delta_qty - trade_qty, 0.0)
 
-                    for label, ratio in self.size_profiles.items():
+                    for ratio in self.size_profiles.values():
                         order_size = max(self.default_order_qty * ratio, depth_level * ratio, EPS)
                         fill_ratios, ttf = self._future_metrics(
                             states,
@@ -364,7 +351,6 @@ class HazardDatasetBuilder:
                             ts=state.ts,
                             side=side,
                             delta_ticks=delta,
-                            size_label=label,
                             size_ratio=ratio,
                             order_size=order_size,
                             queue_ahead=queue_ahead,
@@ -376,10 +362,8 @@ class HazardDatasetBuilder:
                             sigma=state.sigma,
                             tod_sin=tod_sin,
                             tod_cos=tod_cos,
-                            ttl_left=self.ttl_seconds,
                             delta_qty_total=delta_qty,
                             delta_qty_aggr=trade_qty,
-                            delta_qty_cancel=cancel_qty,
                             fill_ratios=fill_ratios,
                             ttf=ttf,
                             window_s=window_s,

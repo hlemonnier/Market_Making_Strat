@@ -18,19 +18,7 @@ class SnapshotRepository(Protocol):
 
 
 def float_ladder(levels: Iterable[Iterable[Any]]) -> List[Tuple[float, float]]:
-    ladder: List[Tuple[float, float]] = []
-    for price, qty in levels:
-        ladder.append((float(price), float(qty)))
-    return ladder
-
-
-def _ensure_datetime(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        text = value.strip().replace("Z", "+00:00")
-        return datetime.fromisoformat(text)
-    raise TypeError(f"Unsupported datetime value {value!r}")
+    return [(float(price), float(qty)) for price, qty in levels]
 
 
 class RecordedBook:
@@ -81,7 +69,7 @@ class RecordedBook:
         except OrderBookOutOfSync:
             self._rejected_snapshot = last_update_id
             return False
-        self.snapshot_ts = _ensure_datetime(snapshot.get("ts_snapshot") or snapshot.get("ts"))
+        self.snapshot_ts = snapshot["ts_snapshot"]
         return True
 
 

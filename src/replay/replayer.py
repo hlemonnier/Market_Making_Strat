@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping, Protocol
 from uuid import UUID, uuid4
@@ -66,16 +65,8 @@ class ReplayRepository(Protocol):
     ) -> AsyncIterator[Mapping[str, Any]]: ...
 
 
-@dataclass(slots=True, init=False)
 class MarketDataReplayer:
     """Sequentially emit events from persisted storage onto the bus."""
-
-    settings: Settings
-    repo: ReplayRepository
-    bus: EventBus[MarketMessage]
-    config: AppConfig
-    register_run: bool
-    clock: ReplayClock | None
 
     def __init__(
         self,

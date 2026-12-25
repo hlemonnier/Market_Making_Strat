@@ -40,18 +40,6 @@ class HazardEvalReport:
             "monotonic_fill": self.monotonic_fill,
         }
 
-    @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> "HazardEvalReport":
-        return cls(
-            ttf_mae_ms=float(payload.get("ttf_mae_ms", 0.0)),
-            ttf_mape=float(payload.get("ttf_mape", 0.0)),
-            fill_ratio_mae=dict(payload.get("fill_ratio_mae", {})),
-            fill_ratio_brier=dict(payload.get("fill_ratio_brier", {})),
-            per_delta=dict(payload.get("per_delta", {})),
-            monotonic_total=bool(payload.get("monotonic_total", False)),
-            monotonic_fill=bool(payload.get("monotonic_fill", False)),
-        )
-
 
 class HazardEvaluator:
     """Computes offline evaluation metrics for a fitted hazard model.
@@ -91,13 +79,8 @@ class HazardEvaluator:
 
             delta_bucket = sample.delta_ticks
             bucket = per_delta.setdefault(delta_bucket, {"ttf": [], "fill": []})
-            bucket["ttf"].append(abs(predicted_ttf - actual_ttf))
-            bucket["fill"].append(
-                abs(
-                    self._predict_fill_ratio(sample, rates, dataset.horizons[0])
-                    - sample.fill_ratios[dataset.horizons[0]]
-                )
-            )
+            bucket["ttf"].append(ttf_errors[-1])
+            bucket["fill"].append(fill_mae[dataset.horizons[0]][-1])
             avg_rates.setdefault(delta_bucket, []).append(rates["total"])
 
         ttf_mae_ms = 1000.0 * (sum(ttf_errors) / max(len(ttf_errors), 1))
