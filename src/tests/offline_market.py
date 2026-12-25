@@ -324,9 +324,7 @@ class MemoryRepository:
         return {"diffs": sum(_within(row["ts"], start_ts, end_ts) for row in self.diffs)}
 
     # Trading ---------------------------------------------------------------
-    async def upsert_order(
-        self, order: Order, *, note: str | None = None, run_id: str | None = None
-    ) -> None:
+    async def upsert_order(self, order: Order, *, run_id: str | None = None) -> None:
         self.orders[order.order_id] = {
             "id": order.order_id,
             "ts_submit": order.ts_created,

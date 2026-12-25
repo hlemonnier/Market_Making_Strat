@@ -134,7 +134,8 @@ def main(
             strategy_config=strat_cfg,
         )
         await run_manager.register()
-        TradingSink(repo=repo, bus=bus, run_id=run_manager.run_id)
+        if repo is not None:
+            TradingSink(repo=repo, bus=bus, run_id=run_manager.run_id)
 
         ws_stream: BinanceWebSocketStream | None = None
         replayer: MarketDataReplayer | None = None
