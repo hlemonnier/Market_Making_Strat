@@ -25,8 +25,8 @@ class _RecordingKPIs:
     def __init__(self, *, run_uuid: str, **_: Any) -> None:
         self.run_ids.append(UUID(run_uuid))
 
-    async def compute(self, _output_dir: Any) -> None:
-        return None
+    async def compute(self, _output_dir: Any) -> list[str]:
+        return []
 
 
 @pytest.fixture

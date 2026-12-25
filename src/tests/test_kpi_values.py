@@ -66,12 +66,7 @@ def aggregator(seconds: float, repo: MemoryRepository | None = None) -> KPIAggre
         deterministic=True,
         global_seed=None,
         hazard_mode=None,
-        config={},
-        qmax=10.0,
-        ttl_ms=0.0,
-        refresh_ms=0,
-        min_spread_ticks=1,
-        max_spread_ticks=1,
+        config={"risk": {"qmax": 10.0}},
     )
 
 

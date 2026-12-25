@@ -557,15 +557,6 @@ def main(
         run_manager.update_stats(stop_reason=stop_reason["value"])
         await run_manager.complete()
 
-        quote_cfg = strat_cfg.get("quote", {}) if isinstance(strat_cfg.get("quote"), dict) else {}
-        risk_cfg = strat_cfg.get("risk", {}) if isinstance(strat_cfg.get("risk"), dict) else {}
-        qmax = float(risk_cfg.get("qmax", 0.0))
-        ttl_ms = float(quote_cfg.get("ttl_ms", 0.0))
-        refresh_ms_cfg = strat_cfg.get("refresh_ms", quote_cfg.get("refresh_ms", 0))
-        refresh_ms = int(refresh_ms_cfg)
-        min_spread_ticks = int(quote_cfg.get("min_spread_ticks", 0))
-        max_spread_ticks = int(quote_cfg.get("max_spread_ticks", 0))
-
         start_label = run_manager.started_at.astimezone(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
         symbol_upper = effective_symbol.upper()
         output_dir = (
@@ -576,7 +567,7 @@ def main(
         if replay_clock is not None and replay_clock.started_at is not None:
             market_window = (replay_clock.started_at, replay_clock.now())
 
-        summary = None
+        summary_lines: list[str] = []
         if repo is not None:
             aggregator = KPIAggregator(
                 repo=repo,
@@ -590,25 +581,19 @@ def main(
                 global_seed=run_manager.global_seed,
                 hazard_mode=run_manager.hazard_mode,
                 config=strat_cfg,
-                qmax=qmax,
-                ttl_ms=ttl_ms,
-                refresh_ms=refresh_ms,
-                min_spread_ticks=min_spread_ticks,
-                max_spread_ticks=max_spread_ticks,
                 runtime_stats=run_manager.runtime_stats,
                 market_window=market_window,
             )
 
             try:
-                summary = await aggregator.compute(output_dir)
+                summary_lines = await aggregator.compute(output_dir)
             finally:
                 await repo.close()
         else:
             typer.secho("Skipped KPI aggregation because database is disabled.", fg="yellow")
 
-        if summary is not None:
-            for line in summary.console_lines:
-                typer.echo(line)
+        for line in summary_lines:
+            typer.echo(line)
 
         if errors:
             typer.echo(f"Encountered {len(errors)} task error(s) during run shutdown:", err=True)

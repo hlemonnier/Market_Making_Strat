@@ -6,7 +6,6 @@ import csv
 import json
 import logging
 import math
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import fmean, stdev
@@ -14,6 +13,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from analytics.report import AverageCostPosition, render_html_report
 from core.types import OrderSide
+from core.utils import mean_or_none
 
 LOGGER = logging.getLogger(__name__)
 
@@ -43,19 +43,10 @@ def _to_float(value: Any) -> float:
         return 0.0
 
 
-def _safe_mean(values: Iterable[float]) -> float | None:
-    seq = [float(v) for v in values if v is not None]
-    if not seq:
-        return None
-    return sum(seq) / len(seq)
-
-
 def _percentile(values: Sequence[float], pct: float) -> float | None:
     if not values:
         return None
     data = sorted(values)
-    if len(data) == 1:
-        return data[0]
     k = (len(data) - 1) * pct / 100.0
     f = math.floor(k)
     c = math.ceil(k)
@@ -196,20 +187,9 @@ def _ms_delta(start: datetime | None, end: datetime | None) -> float | None:
 
 
 def _stringify(row: Mapping[str, Any]) -> dict[str, Any]:
-    converted: dict[str, Any] = {}
-    for key, value in row.items():
-        if isinstance(value, datetime):
-            converted[key] = _iso(value)
-        else:
-            converted[key] = value
-    return converted
-
-
-@dataclass(slots=True)
-class KPISummary:
-    payload: dict[str, Any]
-    output_dir: Path
-    console_lines: list[str] = field(default_factory=list)
+    return {
+        key: _iso(value) if isinstance(value, datetime) else value for key, value in row.items()
+    }
 
 
 class KPIAggregator:
@@ -229,11 +209,6 @@ class KPIAggregator:
         global_seed: str | None,
         hazard_mode: str | None,
         config: Mapping[str, Any],
-        qmax: float,
-        ttl_ms: float,
-        refresh_ms: int,
-        min_spread_ticks: int,
-        max_spread_ticks: int,
         runtime_stats: Mapping[str, Any] | None = None,
         market_window: tuple[datetime, datetime] | None = None,
     ) -> None:
@@ -253,16 +228,16 @@ class KPIAggregator:
         self.global_seed = global_seed
         self.hazard_mode = hazard_mode
         self.config = dict(config)
-        self.qmax = qmax
-        self.ttl_ms = ttl_ms
-        self.refresh_ms = refresh_ms
-        self.min_spread_ticks = min_spread_ticks
-        self.max_spread_ticks = max_spread_ticks
+        self.qmax = float(config.get("risk", {}).get("qmax", 0.0))
+        self.ttl_ms = float(config.get("quote", {}).get("ttl_ms", 0.0))
+        self.refresh_ms = int(config.get("refresh_ms", 0))
         self.runtime_stats = dict(runtime_stats or {})
         self._market_start, self._market_end = market_window or (started_at, ended_at)
         self._duration_s = max((self._market_end - self._market_start).total_seconds(), 0.0)
 
-    async def compute(self, output_dir: Path) -> KPISummary:
+    async def compute(self, output_dir: Path) -> list[str]:
+        """Write the summary, the report and the CSV files. Return the summary as text lines."""
+
         orders = await self.repo.fetch_orders_by_run(self.run_uuid)
         fills = await self.repo.fetch_fills_by_run(self.run_uuid)
         exposures = await self.repo.fetch_exposures_by_run(self.run_uuid)
@@ -326,12 +301,8 @@ class KPIAggregator:
             except OSError:
                 pass
 
-        console_lines = self._format_console_summary(summary)
-        return KPISummary(payload=summary, output_dir=output_dir, console_lines=console_lines)
+        return self._format_console_summary(summary)
 
-    # ------------------------------------------------------------------
-    # Sections
-    # ------------------------------------------------------------------
     def _meta_section(self, run_row: Mapping[str, Any] | None) -> dict[str, Any]:
         replay_stats = self.runtime_stats.get("replay", {}) if self.mode == "replay" else {}
         hazard_fit_id = run_row.get("hazard_fit_id") if run_row else None
@@ -413,18 +384,18 @@ class KPIAggregator:
         sigma_history = self.runtime_stats.get("sigma_history") or self.config.get("sigma_history")
         sigma_ewma = None
         if sigma_history:
-            sigma_ewma = _safe_mean([_to_float(val) for val in sigma_history])
+            sigma_ewma = mean_or_none([_to_float(val) for val in sigma_history])
 
         market = {
-            "spread_ticks_mean": _safe_mean(spreads),
-            "spread_ticks_p50": _percentile(spreads, 50) if spreads else None,
-            "spread_ticks_p95": _percentile(spreads, 95) if spreads else None,
+            "spread_ticks_mean": mean_or_none(spreads),
+            "spread_ticks_p50": _percentile(spreads, 50),
+            "spread_ticks_p95": _percentile(spreads, 95),
             "mid_sigma_ewma": sigma_ewma,
             "mid_sigma_realized": _realized_vol(mids),
-            "depth_best_bid_mean": _safe_mean(bid_sizes),
-            "depth_best_ask_mean": _safe_mean(ask_sizes),
-            "ofi_mean": _safe_mean(ofi_values),
-            "imbalance_mean": _safe_mean(imbalance_values),
+            "depth_best_bid_mean": mean_or_none(bid_sizes),
+            "depth_best_ask_mean": mean_or_none(ask_sizes),
+            "ofi_mean": mean_or_none(ofi_values),
+            "imbalance_mean": mean_or_none(imbalance_values),
             "l2_diffs_count": int(l2_stats.get("diffs", 0)) if l2_stats else None,
             "resync_count": int(self.runtime_stats.get("resync_count", 0)),
             "crossed_book_count": crossed,
@@ -463,10 +434,10 @@ class KPIAggregator:
                 exposures_filled[delta] = exposures_filled.get(delta, 0) + 1
                 if fills_qty > 0:
                     avg_fill_sizes.append(fills_qty / fills_cnt)
-        fill_ratio_by_delta: dict[str, float] = {}
-        for delta, total in exposures_total.items():
-            filled = exposures_filled.get(delta, 0)
-            fill_ratio_by_delta[delta] = filled / total if total > 0 else 0.0
+        fill_ratio_by_delta = {
+            delta: exposures_filled.get(delta, 0) / total
+            for delta, total in exposures_total.items()
+        }
 
         avg_ttf_ms_by_delta = self.runtime_stats.get("ttf_ms_by_delta", {})
         orders_replaced = int(self.runtime_stats.get("orders_replaced", 0))
@@ -474,23 +445,20 @@ class KPIAggregator:
         replace_efficiency_pct = (
             _ratio_pct(replace_filled, orders_replaced) if orders_replaced else None
         )
-        replaces_saved = self.runtime_stats.get("replaces_saved")
         maker_share_window = self.runtime_stats.get("maker_share_pct_5m")
         toxicity_mean = self.runtime_stats.get("toxic_bps_500ms_session_mean")
 
         strategy = {
             "exposures_count": len(exposures),
             "time_exposed_s_total": sum(exposure_durations) if exposure_durations else 0.0,
-            "time_exposed_s_p50": (
-                _percentile(exposure_durations, 50) if exposure_durations else None
-            ),
+            "time_exposed_s_p50": _percentile(exposure_durations, 50),
             "fill_ratio_by_delta": fill_ratio_by_delta,
             "avg_ttf_ms_by_delta": {str(k): v for k, v in avg_ttf_ms_by_delta.items()},
             "orders_submitted": orders_submitted,
             "orders_canceled": canceled,
             "orders_rejected": rejected,
             "orders_replaced": orders_replaced or None,
-            "replaces_saved": replaces_saved if replaces_saved is not None else None,
+            "replaces_saved": self.runtime_stats.get("replaces_saved"),
             "cancels_per_min": cancels_per_min,
             "replace_efficiency_pct": replace_efficiency_pct,
             "fills_count": len(fills),
@@ -501,7 +469,7 @@ class KPIAggregator:
             "toxicity_bps_500ms_mean": toxicity_mean,
             "maker_vwap": _vwap(maker_fills),
             "taker_vwap": _vwap(taker_fills),
-            "avg_partial_fill_size": _safe_mean(avg_fill_sizes),
+            "avg_partial_fill_size": mean_or_none(avg_fill_sizes),
         }
         return strategy
 
@@ -635,17 +603,17 @@ class KPIAggregator:
         if engine_dt_ms_mean is None:
             dt_samples = self.runtime_stats.get("engine_dt_ms_samples")
             if dt_samples:
-                engine_dt_ms_mean = _safe_mean(dt_samples)
+                engine_dt_ms_mean = mean_or_none(dt_samples)
 
         events_processed = self.runtime_stats.get("events_processed")
         if events_processed is None:
             events_processed = self.runtime_stats.get("l2_events_count")
 
         return {
-            "lat_place_ms_p50": _percentile(place_latencies, 50) if place_latencies else None,
-            "lat_place_ms_p95": _percentile(place_latencies, 95) if place_latencies else None,
-            "lat_cancel_ms_p50": _percentile(cancel_latencies, 50) if cancel_latencies else None,
-            "lat_cancel_ms_p95": _percentile(cancel_latencies, 95) if cancel_latencies else None,
+            "lat_place_ms_p50": _percentile(place_latencies, 50),
+            "lat_place_ms_p95": _percentile(place_latencies, 95),
+            "lat_cancel_ms_p50": _percentile(cancel_latencies, 50),
+            "lat_cancel_ms_p95": _percentile(cancel_latencies, 95),
             "engine_dt_ms_mean": engine_dt_ms_mean,
             "events_processed": events_processed,
             "hazard": hazard_section,
@@ -664,8 +632,8 @@ class KPIAggregator:
             "qmax": self.qmax,
             "ttl_ms": self.ttl_ms,
             "refresh_ms": self.refresh_ms,
-            "min_spread_ticks": quote_cfg.get("min_spread_ticks", self.min_spread_ticks),
-            "max_spread_ticks": quote_cfg.get("max_spread_ticks", self.max_spread_ticks),
+            "min_spread_ticks": quote_cfg.get("min_spread_ticks", 0),
+            "max_spread_ticks": quote_cfg.get("max_spread_ticks", 0),
         }
 
     def _quality_section(
@@ -709,9 +677,6 @@ class KPIAggregator:
             "status": status,
         }
 
-    # ------------------------------------------------------------------
-    # Output helpers
-    # ------------------------------------------------------------------
     def _export_csv(self, path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
         if not rows:
             return
@@ -828,4 +793,4 @@ class KPIAggregator:
         return lines
 
 
-__all__ = ["KPIAggregator", "KPISummary"]
+__all__ = ["KPIAggregator"]

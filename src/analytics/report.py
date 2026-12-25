@@ -105,10 +105,6 @@ def _build_ttf_samples(
     return [round(wait, 6) for wait in waits.values()]
 
 
-def _section(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
 def render_html_report(
     *,
     summary: Mapping[str, Any],
@@ -118,13 +114,12 @@ def render_html_report(
 ) -> None:
     timeseries = _build_timeseries(fills)
     ttf_samples = _build_ttf_samples(orders, fills)
-    strategy = _section(summary.get("strategy"))
-    pnl_section = _section(summary.get("pnl"))
-    market = _section(summary.get("market"))
-    latency = _section(summary.get("latency_engine_hazard"))
-    hazard = _section(latency.get("hazard"))
-    fr_errors = _section(hazard.get("fr_abs_error_pp_by_delta"))
-    fill_ratio_by_delta = _section(strategy.get("fill_ratio_by_delta"))
+    strategy = summary["strategy"]
+    pnl_section = summary["pnl"]
+    market = summary["market"]
+    hazard = summary["latency_engine_hazard"]["hazard"]
+    fr_errors = hazard["fr_abs_error_pp_by_delta"] or {}
+    fill_ratio_by_delta = strategy["fill_ratio_by_delta"]
     fr_labels = list(fill_ratio_by_delta.keys())
     fr_values = [fill_ratio_by_delta[label] for label in fr_labels]
 

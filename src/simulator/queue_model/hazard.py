@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping, Sequence
 
 from calibration.hazard_fit import HazardFitResult
 from core.types import Order, OrderSide
+from core.utils import mean_or_none
 from simulator.book import OrderBook
 
 _EPS = 1e-12
@@ -340,12 +341,12 @@ class HazardQueueModel:
         if self._rho_samples:
             snapshot["rho_min"] = min(self._rho_samples)
             snapshot["rho_max"] = max(self._rho_samples)
-            snapshot["rho_mean"] = _mean(self._rho_samples)
+            snapshot["rho_mean"] = mean_or_none(self._rho_samples)
         if self._ttf_errors_ms:
-            snapshot["ttf_mae_ms_pred_vs_obs"] = _mean(self._ttf_errors_ms)
+            snapshot["ttf_mae_ms_pred_vs_obs"] = mean_or_none(self._ttf_errors_ms)
         if self._fr_abs_error_by_delta:
             snapshot["fr_abs_error_pp_by_delta"] = {
-                str(delta): _mean(errors)
+                str(delta): mean_or_none(errors)
                 for delta, errors in self._fr_abs_error_by_delta.items()
                 if errors
             }
@@ -596,13 +597,6 @@ class HazardQueueModel:
         if ttl_ms is None:
             return None
         return ts + timedelta(milliseconds=float(ttl_ms))
-
-
-def _mean(values: Sequence[float]) -> float | None:
-    seq = [float(v) for v in values if v is not None]
-    if not seq:
-        return None
-    return sum(seq) / len(seq)
 
 
 __all__ = [
