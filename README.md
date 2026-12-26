@@ -1,4 +1,4 @@
-# mm-sim · Market making and replay
+# mm-sim
 
 [![Checks](https://github.com/hlemonnier/Market_Making_Strat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hlemonnier/Market_Making_Strat/actions/workflows/ci.yml) · [MIT license](LICENSE)
 
@@ -8,7 +8,7 @@ Replay a recorded order book, simulate fills and measure how queue position, fee
 
 [Archive backtest](docs/research/archive_backtest_2026-12.md) · [Fill quality study](docs/research/fill_edge_2026-12.md) · [SOLUSDC protocol](docs/research/solusdc_live_test.md)
 
-## Start offline
+## Quick Start
 
 Use Python 3.11 and Make. The simulator tests and coverage check work without exchange keys or PostgreSQL.
 
@@ -27,7 +27,7 @@ python -m scripts.solusdc_live_test --check-only --recorded logs/solusdc-quotes
 
 It reports coverage for both markets and writes converted days under `logs/solusdc-live`. Missing recordings do not count as evidence. The final comparison is available only after the recording period closes and enough days pass the coverage checks.
 
-## Simulator features
+## Features
 
 - Unified configuration via `.env` and YAML profiles under `configs/`.
 - Live Binance Spot ingestion over multiplexed WebSockets with automatic exchange filter bootstrap.
@@ -73,6 +73,8 @@ See `configs/` and `src/` sub-packages for module-level documentation. Each pack
 ## Contributing
 
 For changes to fills or replay, include the smallest event sequence that reproduces the behavior. State the engine, order timing, fee and queue assumptions. See [the contributor notes](AGENTS.md) and [citation metadata](CITATION.cff).
+
+### Development
 
 - Format: `make fmt`
 - Static checks: `make lint`
