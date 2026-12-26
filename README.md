@@ -1,8 +1,34 @@
 # mm-sim
 
-Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, replay, paper-engine, and calibration components.
+[![Checks](https://github.com/hlemonnier/Market_Making_Strat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hlemonnier/Market_Making_Strat/actions/workflows/ci.yml) · [MIT license](LICENSE)
+
+Replay a recorded order book, simulate fills and measure how queue position, fees and inventory limits affect an Avellaneda–Stoikov market maker. The Python paper engines support both best quotes and full depth.
+
+**What did the replay show?** The default strategy lost $93 over 48 held-out hours. Results depend on queue and fee assumptions. The SOLUSDC follow-up has a separate, predeclared test period.
+
+[Archive backtest](docs/research/archive_backtest_2026-12.md) · [Fill quality study](docs/research/fill_edge_2026-12.md) · [SOLUSDC protocol](docs/research/solusdc_live_test.md)
+
+## Quick Start
+
+Use Python 3.11 and Make. The simulator tests and coverage check work without exchange keys or PostgreSQL.
+
+```bash
+python3.11 -m venv venv
+source venv/bin/activate
+python -m pip install -e ".[dev]"
+make test-ci
+```
+
+For a single public-data replay, run the [one-hour example](#backtest-on-public-data). To inspect local SOLUSDC recordings without fitting a model or evaluating the test period, run the following command.
+
+```bash
+python -m scripts.solusdc_live_test --check-only --recorded logs/solusdc-quotes
+```
+
+It reports coverage for both markets and writes converted days under `logs/solusdc-live`. Missing recordings do not count as evidence. The final comparison is available only after the recording period closes and enough days pass the coverage checks.
 
 ## Features
+
 - Unified configuration via `.env` and YAML profiles under `configs/`.
 - Live Binance Spot ingestion over multiplexed WebSockets with automatic exchange filter bootstrap.
 - Lightweight OMS with tick/lot/min-notional validation, inventory caps, and DAY-only lifecycle for paper trading.
@@ -11,10 +37,12 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 - Avellaneda–Stoikov strategy loop that reacts to fills via the shared event bus and keeps inventory risk in check.
 - Accounting pipeline that tracks cash/position/fees and reports conservative PnL using the latest BBO.
 
-## Quick Start
+## Optional live data and paper trading
+
+For the storage workflow, use a dedicated PostgreSQL database. The paper engine simulates orders.
 1. Copy `.env.example` to `.env` and update your credentials and database connection string if required.
 2. Review `configs/` (especially `paper.yml`) to tune fees, stop conventions, or ingestion toggles.
-3. Install dependencies: `pip install -e .[dev]`.
+3. Set up storage after installing the dependencies above.
    Create the Postgres schema by applying each migration once, in order. On an existing database, apply only the files that are new to it:
    ```bash
    for f in src/data/storage/migrations/*.sql; do psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f" || break; done
@@ -35,14 +63,19 @@ Prototype Avellaneda–Stoikov market-making simulator with modular ingestion, r
 
 - The archive has quotes for USD-M futures only, from 2023-05-16 to 2024-03-30. The Spot archive has trades but no quotes.
 - `--set` and `--paper` change one value of the strategy or of the paper engine, for example `--set fees.min_total_bps=2`. `--base-url` selects a mirror of the archive.
-- **The strategy is not profitable on this data.** On 48 held-out hours the default settings lost 93 USD, 95% interval [-180, -2]. See `docs/research/archive_backtest_2026-12.md`.
-- **A model that predicts the value of a fill does not change that for BTC and ETH.** Quoting only when it expects a gain shows no profit from the back of the queue, even with a maker fee of 0. `python -m scripts.fill_edge_study` replays the test (`pip install -e .[research]`), and `docs/research/fill_edge_2026-12.md` has the results by fee and place in the queue.
-- **SOLUSDC is the open question.** Its quotes are being recorded live until 25 January 2027. `docs/research/solusdc_live_test.md` fixes the rule of the test before the data exists.
+- **The strategy is not profitable on this data.** On 48 held-out hours the default settings lost 93 USD, 95% interval [-180, -2]. See [the study](docs/research/archive_backtest_2026-12.md).
+- **A model that predicts the value of a fill does not change that for BTC and ETH.** Quoting only when it expects a gain shows no profit from the back of the queue, even with a maker fee of 0. `python -m scripts.fill_edge_study` replays the test (`python -m pip install -e ".[research]"`), and [the study](docs/research/fill_edge_2026-12.md) has the results by fee and place in the queue.
+- **SOLUSDC is the open question.** The recording window runs from 26 December 2026 through 24 January 2027 UTC. [The protocol](docs/research/solusdc_live_test.md) fixes the rule of the test before the data exists.
 
 ## Repository Layout
 See `configs/` and `src/` sub-packages for module-level documentation. Each package is kept small and testable, and the tests under `src/tests/` illustrate expected behaviour.
 
-## Development
+## Contributing
+
+For changes to fills or replay, include the smallest event sequence that reproduces the behavior. State the engine, order timing, fee and queue assumptions. See [the contributor notes](AGENTS.md) and [citation metadata](CITATION.cff).
+
+### Development
+
 - Format: `make fmt`
 - Static checks: `make lint`
 - Tests: `make test` (offline: no database or network is needed)
