@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from itertools import product
 from pathlib import Path
 
@@ -77,11 +77,37 @@ def main(
     recorded: Path = typer.Option(ROOT / "logs/solusdc-quotes", help="Files of the recorder."),
     data: Path = typer.Option(ROOT / "logs/solusdc-live", help="Compact copies of the days."),
     out: Path = typer.Option(ROOT / "logs/solusdc_live_test.csv", help="One row per day."),
-    workers: int = typer.Option(1),
+    workers: int = typer.Option(1, min=1),
+    check_only: bool = typer.Option(
+        False,
+        "--check-only",
+        help="Check coverage without fitting, replaying or writing a verdict.",
+    ),
 ) -> None:
     quality = pl.concat([convert_day((MARKET, SISTER), day, recorded, data) for day in RECORDED])
-    bad = quality.filter(pl.col("hole_seconds") > MAX_HOLE_SECONDS)["day"].unique().to_list()
+    # A busy feed can mask a missing symbol. Only replay files that this conversion
+    # produced for both markets, never an old cache or a fallback archive download.
+    missing = quality.filter(~pl.col("usable"))
+    for day, symbol in missing.select("day", "symbol").iter_rows():
+        typer.echo(f"{day} {symbol}: no usable quotes or market trades")
+    bad = set(missing["day"]) | set(
+        quality.filter(pl.col("hole_seconds") > MAX_HOLE_SECONDS)["day"]
+    )
     fit, choice, test = ([d for d in days if d not in bad] for days in (FIT, CHOICE, TEST))
+    typer.echo(f"Usable days: {len(fit)} fit, {len(choice)} selection, {len(test)} test")
+    if check_only:
+        with pl.Config(tbl_rows=-1, tbl_cols=-1):
+            typer.echo(quality)
+        return
+    if not fit or not choice or len(test) < 2:
+        raise typer.BadParameter(
+            "Insufficient recording coverage. Check both markets with --check-only. "
+            "Fitting and selection each need a day and the confidence bounds need two test days."
+        )
+    if datetime.now(timezone.utc).date() <= RECORDED[-1]:
+        raise typer.BadParameter(
+            "The recording period is still open. Use --check-only until it ends."
+        )
     key = SETTING_2024.model_key()
 
     old = {key: load_model(MODEL_2024)}
@@ -102,7 +128,9 @@ def main(
     pl.concat(parts, how="vertical_relaxed").write_csv(out)
     with pl.Config(tbl_cols=-1, tbl_rows=-1, tbl_width_chars=240, float_precision=2):
         typer.echo(quality)
-        typer.echo(f"Left out for more than {MAX_HOLE_SECONDS} s of holes: {sorted(bad) or 'none'}")
+        typer.echo(
+            f"Excluded for missing data or more than {MAX_HOLE_SECONDS} s of holes: {sorted(bad) or 'none'}"
+        )
         for name, table in (
             ("2024 model, then always on at the back and at the front", summarise(frozen, 0.0)),
             ("Choice of the refitted setting", trials),

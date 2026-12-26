@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "Please cite this repository and record the commit you used."
+type: software
+title: "mm-sim: Market making and replay"
+authors:
+  - family-names: Lemonnier
+    given-names: Hugo
+repository-code: "https://github.com/hlemonnier/Market_Making_Strat"
+license: MIT
+keywords:
+  - market making
+  - order book
+  - replay
+  - simulation

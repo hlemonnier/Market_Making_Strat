@@ -64,16 +64,20 @@ def convert_day(symbols: Sequence[str], day: date, recorded: Path, directory: Pa
             .unique("t")
             .select(id="t", time="T", price="p", qty="q", is_buyer_maker="m", kind="X")
         )
+        usable = False
         if len(quotes) and len(trades):
             tick = tick_size(symbol, day)
             columns = quote_columns(quotes, day, tick, thin=symbol.endswith("USDT"))
             # The other kinds do not trade against the visible queue.
             columns |= trade_columns(trades.filter(pl.col("kind") == "MARKET"), day, tick)
-            save_day(directory / f"{symbol}_{day.isoformat()}.npz", {**columns, "holes": gaps})
+            usable = bool(len(columns["quote_ms"]) and len(columns["trade_ms"]))
+            if usable:
+                save_day(directory / f"{symbol}_{day.isoformat()}.npz", {**columns, "holes": gaps})
         ids = trades["id"].sort()
         report.append(
             {
                 "symbol": symbol,
+                "usable": usable,
                 "day": day,
                 "quotes": len(quotes),
                 "trades": len(trades),
@@ -103,8 +107,13 @@ def read_public_feed(directory: Path, day: date) -> tuple[pl.DataFrame, np.ndarr
     folder = directory / "public"
     paths = sorted((folder / day.isoformat()).glob("*.jsonl.gz"))
     # Messages on their way at midnight are at the start of the next folder.
-    late = sorted((folder / (day + timedelta(days=1)).isoformat()).glob(f"{day:%Y%m%d}T23*.gz"))
-    paths += late[:1]
+    # More than one hourly run can straddle midnight. Read the first chunk from
+    # each, including runs started before 23:00, then deduplicate by exchange ID.
+    tomorrow = folder / (day + timedelta(days=1)).isoformat()
+    first_chunks: dict[str, Path] = {}
+    for path in sorted(tomorrow.glob(f"{day:%Y%m%d}T*.jsonl.gz")):
+        first_chunks.setdefault(path.name[:22], path)
+    paths.extend(first_chunks.values())
     runs: dict[str, list[pl.DataFrame]] = {}
     for path in paths:
         runs.setdefault(path.name[:22], []).append(_read_file(path))
